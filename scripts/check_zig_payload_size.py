@@ -28,6 +28,10 @@ def main() -> int:
     for path in sorted(dist.rglob('rill-xray-agent-*')):
         if not path.is_file():
             continue
+        # The audit benchmark driver is a local benchmarking tool, never part of
+        # the shipped payload, so it does not consume the payload budget.
+        if path.name.endswith('-auditbench'):
+            continue
         size = path.stat().st_size
         total += size
         print(f'{path.relative_to(dist)!s:60s} {size:>10d}')

@@ -65,8 +65,12 @@ jobs:
             /opt/zig/zig build --release=safe -Dtarget="$target" --prefix "/tmp/dist/$target"
           done
           ls -lR /tmp/dist | head -50
-      - name: Payload size gate (RX-15)
-        run: python3 scripts/check_zig_payload_size.py --dist /tmp/dist
+      - name: Payload size gate (RX-15, per target)
+        run: |
+          for target in x86_64-linux-musl aarch64-linux-musl arm-linux-musleabihf; do
+            echo "== $target"
+            python3 scripts/check_zig_payload_size.py --dist "/tmp/dist/$target"
+          done
 
   qemu:
     # RX-10: prove the cross-arch payload actually executes, not just links.
@@ -103,6 +107,10 @@ jobs:
           extra=()
           if [ -n "${{ matrix.cpu }}" ]; then extra+=("-Dcpu=${{ matrix.cpu }}"); fi
           /opt/zig/zig build --release=safe -Dtarget="${{ matrix.target }}" "${extra[@]}" --prefix /tmp/dist
+      - name: Register foreign-arch emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64,arm
       - name: Execute under QEMU (foreign-arch container)
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
@@ -148,12 +156,11 @@ jobs:
         run: cd zig && /opt/zig/zig build --release=safe -Dtarget=x86_64-linux-musl --prefix /tmp/dist
       - name: Start the native runtime as a systemd unit and health-check it
         run: |
-          docker run --rm --privileged --cgroupns=host \
+          container=$(docker run -d --privileged --cgroupns=host \
             -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
             -v /tmp/dist:/dist:ro \
             -v "$PWD/tests/pid1:/pid1:ro" \
-            "${{ matrix.image }}" /sbin/init &
-          container=$(docker ps -lq)
+            "${{ matrix.image }}" /sbin/init)
           for i in $(seq 1 60); do
             docker exec "$container" systemctl is-system-running >/dev/null 2>&1 && break
             sleep 2
