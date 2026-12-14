@@ -518,7 +518,7 @@ test "WAL recovery keeps an unknown-state intent unresolved instead of guessing"
     ));
 }
 
-test "WAL recovery reports a write failure instead of silently closing the intent" {
+test "WAL recovery keeps the intent when it cannot finish the operation" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -531,15 +531,15 @@ test "WAL recovery reports a write failure instead of silently closing the inten
     try fs.writeAtomic(state_path, "{\"v\":3}\n", 0o600);
     const pre = try fs.fileSha256NoFollow(state_path);
     try writeIntent(ops_root, a, "ghi789", state_path, &pre, &pre, null);
-    // Terminal write destination (the WAL directory) is made read-only, so the
-    // terminal/removal steps fail. Recovery must surface that instead of
-    // deleting the intent and claiming success.
-    // The lock file must already exist (opening an existing file is still
-    // allowed in a read-only directory); creating the terminal file is not.
-    var lock = try fs.FileLock.acquire(try std.fmt.allocPrint(a, "{s}/.lock", .{ops_root}));
-    lock.release();
-    fs.chmod(ops_root, 0o500);
-    defer fs.chmod(ops_root, 0o700);
+    // Make the recovery step fail for *every* uid, including root: the previous
+    // version chmod'ed the WAL directory read-only, which root's DAC override
+    // simply bypasses - the test passed locally and failed in the root-run CI
+    // containers. Replacing the state file with a directory makes the recovery
+    // verification fail with EISDIR for any uid, so recovery must report the
+    // failure and keep the intent (the mutation fence stays closed) instead of
+    // deleting it and claiming success.
+    try fs.unlinkStrict(state_path);
+    try fs.mkdirp(state_path);
     const report = try log.recover();
     try std.testing.expectEqual(@as(usize, 1), report.unresolved.items.len);
     try std.testing.expectEqual(@as(i64, 1), try log.pendingCount(a));
