@@ -10,7 +10,7 @@ ready 状态，不执行 merge、不打 Tag、不发 Release、不动下游。
 | 基线 `origin/main` | `bc6dc3e715bb169622a2ef7ed336eed8288ce7af` |
 | 审计时候选分支 | `trae/agent-dd3fefb891e86868` @ `f01f5d715590` |
 | 交付分支 | `trae/agent-edbe2550b44f4c36` |
-| 交付 HEAD | `647c0d502460f9b505224d8c35ef5efccc92b490` |
+| 交付 HEAD | `ce5585041299458cfacf47b38c00c1bdd02170b9` |
 | PR | https://github.com/hello-yunshu/rill-xray-agent/pull/29 |
 | PR 状态 | `MERGEABLE` / `CLEAN`（全部必需检查通过） |
 | Zig | 0.17.1（官方稳定版，`ReleaseSafe`，静态，baseline CPU） |
@@ -96,13 +96,13 @@ python3 scripts/verify_package_sums.py          # 400 项通过（干净检出�
 > 导致本地通过、root 容器失败。已改为用目录占据 state 文件路径（任何 uid 都返回 EISDIR），
 > 断言不变（1 条 unresolved、intent 保留、栅栏不放行）。
 
-## 6. CI 实跑（提交 `647c0d5`）
+## 6. CI 实跑（提交 `ce55850`）
 
 | 工作流 | 结果 | 链接 |
 | --- | --- | --- |
-| Source Gates | success | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49393386956 |
-| PID1 Systemd | success（172 PASS / 0 FAIL，debian12 + ubuntu24.04） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49393387252 |
-| Zig Native | success（build+test ×2、qemu smoke aarch64/armv7、systemd PID1 smoke ×2、体积门禁） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49393387323 |
+| Source Gates | success | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49397535360 |
+| PID1 Systemd | success（172 PASS / 0 FAIL，debian12 + ubuntu24.04） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49397535354 |
+| Zig Native | success（build+test ×2、qemu smoke aarch64/armv7、systemd PID1 smoke ×2、体积门禁） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49397535527 |
 
 ## 7. 未完成/限制（如实记录）
 
