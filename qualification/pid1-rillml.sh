@@ -184,7 +184,21 @@ echo "=== phase 0: fresh install from canonical payload ==="
 check "unit absent before install" bash -c '! [[ -e /etc/systemd/system/rill-xray-agent-runtime.service ]]'
 bash "$SRC/scripts/rill_xray_agent_install.sh" >/tmp/install.log 2>&1
 rc=$?
-tail -3 /tmp/install.log
+if (( rc != 0 )); then
+    # A failed install must be diagnosable from the CI log: the installer
+    # suppresses the mode-transaction detail and only prints one line.
+    echo "--- install.log (last 60 lines) ---"
+    tail -60 /tmp/install.log
+    echo "--- runtime unit ---"
+    systemctl --no-pager --full status rill-xray-agent-runtime.service 2>&1 | tail -20 || true
+    echo "--- runtime journal ---"
+    journalctl --no-pager -u rill-xray-agent-runtime.service -n 40 2>&1 || true
+    echo "--- root policy helper ---"
+    ls -l /opt/rill-xray-agent/bin/rill-xray-agent-root-policy 2>&1 || true
+    /opt/rill-xray-agent/bin/rill-xray-agent-root-policy status 2>&1 | tail -20 || true
+else
+    tail -3 /tmp/install.log
+fi
 check "install rc=0" test "$rc" -eq 0
 check "install log reports RillML (native enabled or best-effort fallback)" \
     bash -c 'grep -q "RillML" /tmp/install.log'
