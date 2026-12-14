@@ -1,0 +1,138 @@
+//! rill-xray-agent-agent (native Zig): fail-closed read/write access layer
+//! in front of the Runtime socket.
+const std = @import("std");
+const lib = @import("lib.zig");
+const util = lib.util;
+const ipc = lib.ipc;
+
+const ALLOWED = [_][]const u8{
+    "health",      "metrics",     "mode",        "config",       "register",
+    "rootResult",  "feedback",    "inspect",     "snapshot",     "routeStatus",
+    "routeStage",  "routePlan",   "routeApprove", "routeReject", "routeHistory",
+    "autoStatus",  "autoConfirm", "rillmlStatus",
+};
+const ROOT_ONLY = [_][]const u8{"mode"};
+
+fn in(list: []const []const u8, v: []const u8) bool {
+    for (list) |x| if (util.eql(x, v)) return true;
+    return false;
+}
+
+const Agent = struct {
+    alloc: std.mem.Allocator,
+    runtime_socket: []const u8,
+    acl: ipc.AccessControl,
+};
+
+fn methodAllowed(method: []const u8) bool {
+    return in(&ALLOWED, method);
+}
+
+fn sendError(alloc: std.mem.Allocator, fd: std.posix.socket_t, rid: []const u8, code: []const u8, message: []const u8) void {
+    var o = util.objAlloc(alloc);
+    util.putInt(&o, "schemaVersion", 3) catch return;
+    util.putStr(&o, "requestId", rid) catch return;
+    util.putBool(&o, "ok", false) catch return;
+    var e = util.objAlloc(alloc);
+    util.putStr(&e, "code", code) catch return;
+    util.putStr(&e, "message", message[0..@min(message.len, 256)]) catch return;
+    util.put(&o, "error", e) catch return;
+    const body = util.canonicalAlloc(alloc, o) catch return;
+    const with_nl = std.fmt.allocPrint(alloc, "{s}\n", .{body}) catch return;
+    ipc.writeFrame(fd, with_nl);
+}
+
+fn proxy(alloc: std.mem.Allocator, upstream: []const u8, envelope: util.Value) !util.Value {
+    const addr = try std.net.Address.initUnix(upstream);
+    const fd = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
+    defer std.posix.close(fd);
+    try std.posix.connect(fd, &addr.any, addr.getOsSockLen());
+    const body = try util.canonicalAlloc(alloc, envelope);
+    const with_nl = try std.fmt.allocPrint(alloc, "{s}\n", .{body});
+    ipc.writeFrame(fd, with_nl);
+    const frame = try ipc.readFrame(alloc, fd);
+    const parsed = try util.parse(alloc, frame);
+    return parsed.value;
+}
+
+fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
+    const agent: *Agent = @ptrCast(@alignCast(ctx));
+    defer std.posix.close(fd);
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var rid: []const u8 = "unknown";
+    const frame = ipc.readFrame(a, fd) catch {
+        sendError(a, fd, rid, "transportError", "read failed");
+        return;
+    };
+    const parsed = util.parse(a, frame) catch {
+        sendError(a, fd, rid, "transportError", "invalid JSON frame");
+        return;
+    };
+    const envelope = parsed.value;
+    if (util.getStr(envelope, "requestId")) |r| {
+        if (r.len > 0) rid = r;
+    }
+    const method = util.getStr(envelope, "method") orelse {
+        sendError(a, fd, rid, "contractViolation", "invalid envelope/method");
+        return;
+    };
+    if (!agent.acl.authorize(creds)) {
+        sendError(a, fd, rid, "forbiddenPeer", "peer uid not allowed");
+        return;
+    }
+    if (!methodAllowed(method)) {
+        sendError(a, fd, rid, "forbiddenMethod", "not allowed");
+        return;
+    }
+    if (in(&ROOT_ONLY, method) and (!creds.available or creds.uid != 0)) {
+        sendError(a, fd, rid, "forbiddenPeer", "peer uid not allowed");
+        return;
+    }
+    const out = proxy(a, agent.runtime_socket, envelope) catch {
+        sendError(a, fd, rid, "runtimeUnavailable", "runtime unavailable");
+        return;
+    };
+    const body = util.canonicalAlloc(a, out) catch {
+        sendError(a, fd, rid, "transportError", "encode failed");
+        return;
+    };
+    const with_nl = std.fmt.allocPrint(a, "{s}\n", .{body}) catch return;
+    ipc.writeFrame(fd, with_nl);
+}
+
+pub fn main() !void {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    const alloc = gpa.allocator();
+    const args = try std.process.argsAlloc(alloc);
+    var socket_path: []const u8 = "/run/rill-xray-agent/agent.sock";
+    var runtime_socket: []const u8 = "/run/rill-xray-agent/runtime.sock";
+    var allowed = std.ArrayList(u32).init(alloc);
+    var allow_open = false;
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (util.eql(args[i], "--socket")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            socket_path = args[i];
+        } else if (util.eql(args[i], "--runtime-socket")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            runtime_socket = args[i];
+        } else if (util.eql(args[i], "--allowed-uid")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            try allowed.append(try std.fmt.parseInt(u32, args[i], 10));
+        } else if (util.eql(args[i], "--allow-open")) {
+            allow_open = true;
+        } else return error.BadUsage;
+    }
+    const agent = try alloc.create(Agent);
+    agent.* = .{
+        .alloc = alloc,
+        .runtime_socket = try alloc.dupe(u8, runtime_socket),
+        .acl = ipc.AccessControl.init(if (allow_open) null else try allowed.toOwnedSlice()),
+    };
+    try ipc.serve(alloc, socket_path, 32, agent, handleConn);
+}
