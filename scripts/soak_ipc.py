@@ -22,9 +22,12 @@ FIXED_NOW = 1700000000
 
 
 def rss_kb(pid: int) -> int:
-    for line in Path(f'/proc/{pid}/status').read_text().splitlines():
-        if line.startswith('VmRSS:'):
-            return int(line.split()[1])
+    try:
+        for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+            if line.startswith('VmRSS:'):
+                return int(line.split()[1])
+    except FileNotFoundError:
+        return -1
     return -1
 
 
@@ -129,6 +132,12 @@ def main() -> int:
             except Exception:
                 failures += 1
                 per_method[name] = per_method.get(name, 0) + 1
+                if proc.poll() is not None:
+                    log.flush()
+                    tail = (base / 'daemon.log').read_text(errors='replace')[-2000:]
+                    print(f'daemon exited after {i} requests (rc={proc.returncode})', file=sys.stderr)
+                    print(tail, file=sys.stderr)
+                    break
             if args.mutate_every and i and i % args.mutate_every == 0:
                 did = f'm{i}'
                 call(sock_path, {
@@ -142,6 +151,12 @@ def main() -> int:
                 })
             if i and i % max(args.requests // 10, 1) == 0:
                 samples.append((i, rss_kb(proc.pid)))
+                if proc.poll() is not None:
+                    log.flush()
+                    tail = (base / 'daemon.log').read_text(errors='replace')[-3000:]
+                    print(f'daemon exited after {i} requests (rc={proc.returncode})', file=sys.stderr)
+                    print(tail, file=sys.stderr)
+                    break
         elapsed = time.time() - t0
         rss_end = rss_kb(proc.pid)
         log.flush()

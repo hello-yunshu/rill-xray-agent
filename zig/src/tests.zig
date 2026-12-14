@@ -60,13 +60,13 @@ test "runtime executes two mutations in separate connection arenas" {
     };
     const svc = try lib.runtime_service.RuntimeService.init(alloc, cfg);
     {
-        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
         defer arena.deinit();
         const e = try util.parse(arena.allocator(), "{\"schemaVersion\":3,\"requestId\":\"r\",\"method\":\"mode\",\"body\":{\"mode\":\"normal\"}}");
         _ = try svc.handle(&arena, e.value, 1000);
     }
     {
-        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
         defer arena.deinit();
         const e = try util.parse(arena.allocator(), "{\"schemaVersion\":3,\"requestId\":\"r\",\"method\":\"register\",\"body\":{\"decisionId\":\"d\",\"capability\":\"route\",\"modelGeneration\":1,\"createdAtEpochSeconds\":1700000000}}");
         const out = try svc.handle(&arena, e.value, 1000);
