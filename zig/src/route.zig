@@ -99,7 +99,7 @@ fn riskRank(risk: []const u8) i64 {
 pub fn opRisk(op: util.Value, rules: util.Value) []const u8 {
     if (!util.isObj(op)) return "high";
     const opname = util.getStr(op, "op") orelse return "high";
-    const params = util.get(op, "params") orelse util.objAlloc(std.heap.page_allocator);
+    const params = util.get(op, "params") orelse util.Value{ .object = .{} };
     const count: i64 = if (util.isArr(rules)) @intCast(rules.array.items.len) else 0;
     if (util.eql(opname, "routingRule.insert")) {
         const pos = util.getInt(params, "position") orelse return "high";
@@ -729,7 +729,7 @@ pub const RouteHistory = struct {
 
     pub fn append(self: *RouteHistory, entry: util.Value) !util.Value {
         const safe = try self.safeEntry(entry);
-        const line = try util.canonicalAlloc(self.alloc, safe);
+        const line = try util.canonicalAlloc(util.scratch(), safe);
         if (line.len + 1 > 4096) return error.Invalid;
         const f = fs.openAppendNoFollow(self.path, 0o600) catch return error.Io;
         defer f.close();
@@ -741,13 +741,24 @@ pub const RouteHistory = struct {
     }
 
     fn prune(self: *RouteHistory) void {
-        const data = fs.readFileAlloc(self.alloc, self.path, 64 * 1024 * 1024) catch return;
-        var lines = std.array_list.Managed([]const u8).init(self.alloc);
+        // An entry is far larger than 64 bytes, so a journal below that bound
+        // cannot exceed the entry cap: skip the O(file) rewrite entirely
+        // instead of re-reading the whole journal on every plan.
+        const size = fs.fileSize(self.path) catch return;
+        if (size <= self.max_entries * 64) return;
+        // Pruning rewrites the whole journal, so the read buffer and the line
+        // index are transient windowed copies; a local arena keeps them from
+        // being retained on the process heap (that leaked O(history) per plan).
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const data = fs.readFileAlloc(a, self.path, 64 * 1024 * 1024) catch return;
+        var lines = std.array_list.Managed([]const u8).init(a);
         var it = std.mem.splitScalar(u8, data, '\n');
         while (it.next()) |line| if (line.len > 0) lines.append(line) catch return;
         if (lines.items.len <= self.max_entries) return;
         const start = lines.items.len - self.max_entries;
-        var out = std.array_list.Managed(u8).init(self.alloc);
+        var out = std.array_list.Managed(u8).init(a);
         for (lines.items[start..]) |line| {
             out.appendSlice(line) catch return;
             out.append('\n') catch return;

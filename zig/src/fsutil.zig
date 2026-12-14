@@ -454,6 +454,11 @@ pub fn readJson(alloc: Allocator, path: []const u8) !util.Parsed {
         FsError.SymLinkLoop => return FsError.UnsafePath,
         else => return err,
     };
+    // The file bytes are transient: `parse` copies every string it keeps, so
+    // the read buffer must be released here. Leaving it behind leaked the whole
+    // document on every read (the runtime-state file alone grew with the
+    // pending map, which is exactly the unbounded RSS slope RX-06 was about).
+    defer alloc.free(data);
     return util.parse(alloc, data) catch return util.Error.InvalidJson;
 }
 

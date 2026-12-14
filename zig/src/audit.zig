@@ -115,6 +115,7 @@ pub const AuditLog = struct {
         for (self.segments.items) |seg| self.alloc.free(seg.name);
         self.segments.clearRetainingCapacity();
         const names = fs.listNames(self.alloc, self.root) catch return Error.Io;
+        defer self.alloc.free(names);
         // Ownership of the accepted names moves into self.segments; only the
         // rejected ones are released here.
         var seg_names = std.array_list.Managed([]const u8).init(self.alloc);
@@ -134,7 +135,7 @@ pub const AuditLog = struct {
         }.lt);
         var total: u64 = 0;
         for (seg_names.items) |name| {
-            const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, name });
+            const path = try std.fmt.allocPrint(util.scratch(), "{s}/{s}", .{ self.root, name });
             if (fs.isSymlink(path)) return Error.SymlinkSegment;
             const st = fs.statNoFollow(path) catch return Error.Io;
             try self.segments.append(.{ .name = name, .number = segNumber(name), .bytes = st.size });
@@ -213,7 +214,7 @@ pub const AuditLog = struct {
         var seq: i64 = 0;
         var prev: [64]u8 = GENESIS;
         for (self.segments.items) |seg| {
-            const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, seg.name });
+            const path = try std.fmt.allocPrint(util.scratch(), "{s}/{s}", .{ self.root, seg.name });
             const data = fs.readFileAlloc(util.scratch(), path, 256 * 1024 * 1024) catch return Error.Io;
             var lines = std.array_list.Managed([]const u8).init(a);
             try splitLines(a, data, &lines);
@@ -435,7 +436,7 @@ pub const AuditLog = struct {
 
     fn containsFull(self: *AuditLog, hash: []const u8) anyerror!bool {
         for (self.segments.items) |seg| {
-            const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, seg.name });
+            const path = try std.fmt.allocPrint(util.scratch(), "{s}/{s}", .{ self.root, seg.name });
             const data = fs.readFileAlloc(self.alloc, path, 256 * 1024 * 1024) catch return false;
             var it = std.mem.splitScalar(u8, data, '\n');
             while (it.next()) |line| {
@@ -471,7 +472,7 @@ pub const AuditLog = struct {
                 target_bytes = last.bytes;
             }
         }
-        const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, target_name });
+        const path = try std.fmt.allocPrint(util.scratch(), "{s}/{s}", .{ self.root, target_name });
         if (fs.isSymlink(path)) return Error.SymlinkSegment;
         const created = target_bytes == 0 and !(fs.existsStrict(path) catch return Error.Io);
         const f = fs.createNoFollow(path, 0o600, false) catch return Error.Io;

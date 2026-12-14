@@ -25,14 +25,63 @@ fn sendError(fd: std.posix.socket_t, rid: []const u8, code: []const u8, message:
     ipc.writeFrame(fd, with_nl);
 }
 
+/// Request arenas are recycled instead of created and destroyed per connection:
+/// a fresh arena per request made the backing allocator commit (and keep)
+/// several kB for every call, which showed up as an unbounded RSS slope.
+/// The pool is bounded; arenas beyond the bound are still freed after use.
+const ArenaPool = struct {
+    const MAX_IDLE = 8;
+    var lock: util.SpinLock = .{};
+    var idle: [MAX_IDLE]?*std.heap.ArenaAllocator = @splat(null);
+    var idle_len: usize = 0;
+
+    fn acquire() ?*std.heap.ArenaAllocator {
+        lock.lock();
+        defer lock.unlock();
+        if (idle_len > 0) {
+            idle_len -= 1;
+            const a = idle[idle_len];
+            idle[idle_len] = null;
+            return a;
+        }
+        const a = std.heap.page_allocator.create(std.heap.ArenaAllocator) catch return null;
+        a.* = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        return a;
+    }
+
+    fn release(a: *std.heap.ArenaAllocator) void {
+        _ = a.reset(.retain_capacity);
+        lock.lock();
+        defer lock.unlock();
+        if (idle_len < MAX_IDLE) {
+            idle[idle_len] = a;
+            idle_len += 1;
+            return;
+        }
+        a.deinit();
+        std.heap.page_allocator.destroy(a);
+    }
+};
+
 fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const service: *svc.RuntimeService = @ptrCast(@alignCast(ctx));
     defer {
         _ = std.os.linux.close(fd);
     }
-    var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
-    defer arena.deinit();
+    const arena = ArenaPool.acquire() orelse {
+        sendError(fd, "unknown", "transportError", "out of memory", std.heap.page_allocator);
+        return;
+    };
+    defer ArenaPool.release(arena);
     const a = arena.allocator();
+    // Everything on the connection — the response envelope, the access-log
+    // record and any error envelope — must allocate from the request arena.
+    // `util.put*` routes ObjectMap inserts through the thread-local request
+    // scope; without this the access log (built *after* `handle()` restored
+    // the scope) allocated its map nodes from the process allocator and never
+    // freed them, which showed up as a steady ~1.25kB per request in RSS.
+    const prev_scope = util.setScratch(a);
+    defer _ = util.setScratch(prev_scope);
     var rid: []const u8 = "unknown";
     const frame = ipc.readFrame(a, fd) catch {
         service.logAccess(a, creds, null, false);
@@ -54,7 +103,7 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
         sendError(fd, rid, "forbiddenPeer", "peer uid not allowed", a);
         return;
     }
-    const out = service.handle(&arena, envelope, if (creds.available) creds.uid else null) catch {
+    const out = service.handle(arena, envelope, if (creds.available) creds.uid else null) catch {
         service.logAccess(a, creds, method, false);
         sendError(fd, rid, "transportError", "internal error", a);
         return;
@@ -114,6 +163,8 @@ pub fn main(init: std.process.Init) !void {
         else if (util.eql(k, "--socket")) cfg.socket_path = try need(args, &i)
         else if (util.eql(k, "--max-concurrency")) cfg.max_concurrency = try std.fmt.parseInt(u64, try need(args, &i), 10)
         else if (util.eql(k, "--max-completed")) cfg.max_completed = try std.fmt.parseInt(i64, try need(args, &i), 10)
+        else if (util.eql(k, "--max-pending")) cfg.max_pending = try std.fmt.parseInt(i64, try need(args, &i), 10)
+        else if (util.eql(k, "--pending-ttl-seconds")) cfg.pending_ttl_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--ledger-max-entries")) cfg.ledger_max_entries = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--ledger-max-bytes")) cfg.ledger_max_bytes = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--replay-protection-seconds")) cfg.replay_protection_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10)

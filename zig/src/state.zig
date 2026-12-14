@@ -37,11 +37,12 @@ pub const ClosedLedger = struct {
     }
 
     fn pathFor(self: *ClosedLedger, hash: []const u8) ![]u8 {
-        return std.fmt.allocPrint(self.alloc, "{s}/{s}.json", .{ self.root, hash });
+        return std.fmt.allocPrint(util.scratch(), "{s}/{s}.json", .{ self.root, hash });
     }
 
     pub fn count(self: *ClosedLedger) i64 {
-        const names = fs.listNames(self.alloc, self.root) catch return 0;
+        const alloc = util.scratch();
+        const names = fs.listNames(alloc, self.root) catch return 0;
         var n: i64 = 0;
         for (names) |name| {
             if (util.endsWith(name, ".json") and !util.startsWith(name, ".")) n += 1;
@@ -50,11 +51,12 @@ pub const ClosedLedger = struct {
     }
 
     fn bytes(self: *ClosedLedger) i64 {
-        const names = fs.listNames(self.alloc, self.root) catch return 0;
+        const alloc = util.scratch();
+        const names = fs.listNames(alloc, self.root) catch return 0;
         var total: i64 = 0;
         for (names) |name| {
             if (!util.endsWith(name, ".json") or util.startsWith(name, ".")) continue;
-            const p = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, name }) catch continue;
+            const p = std.fmt.allocPrint(alloc, "{s}/{s}", .{ self.root, name }) catch continue;
             total += @intCast(fs.fileSize(p) catch 0);
         }
         return total;
@@ -78,7 +80,7 @@ pub const ClosedLedger = struct {
     }
 
     pub fn get(self: *ClosedLedger, decision_id: []const u8) !?util.Value {
-        const hex = util.digestHex(self.alloc, .{ .string = decision_id }) catch return null;
+        const hex = util.digestHex(util.scratch(), .{ .string = decision_id }) catch return null;
         return self.getHash(&hex);
     }
 
@@ -95,7 +97,7 @@ pub const ClosedLedger = struct {
             if (util.eql(v, "1")) return StateError.LedgerFull;
         }
         const p = try self.pathFor(decision_id_hash);
-        var lock = try fs.FileLock.acquire(try std.fmt.allocPrint(self.alloc, "{s}/.lock", .{self.root}));
+        var lock = try fs.FileLock.acquire(try std.fmt.allocPrint(util.scratch(), "{s}/.lock", .{self.root}));
         defer lock.release();
         if (fs.exists(p) and !fs.isSymlink(p)) {
             var existing: ?util.Value = null;
@@ -181,6 +183,13 @@ pub const RuntimeState = struct {
     path: []const u8,
     lock_path: []const u8,
     max_completed: i64,
+    /// Upper bound on the pending-decision registry, and the age after which an
+    /// unresolved registration is invalidated. `pending` is authoritative
+    /// protocol state, but a daemon that never trims it grows without bound
+    /// (one entry per unresolved `register`), so both limits exist and are
+    /// configurable; 0 disables the corresponding limit.
+    max_pending: i64,
+    pending_ttl_seconds: i64,
     ledger: ClosedLedger,
 
     pub fn init(
@@ -199,6 +208,8 @@ pub const RuntimeState = struct {
             .path = try alloc.dupe(u8, path),
             .lock_path = try std.fmt.allocPrint(alloc, "{s}/runtime-state.lock", .{fs.dirname(path)}),
             .max_completed = max_completed,
+            .max_pending = max_completed,
+            .pending_ttl_seconds = 24 * 60 * 60,
             .ledger = l,
         };
     }
@@ -315,6 +326,45 @@ pub const RuntimeState = struct {
         return &cv.object;
     }
 };
+
+/// Trim the pending-decision registry: drop entries older than `ttl_seconds`
+/// (when enabled) and then the oldest ones until at most `max_entries` remain.
+/// Evicted decisions were never resolved, so nothing durable is lost: a later
+/// root result/feedback for them is answered "unknown pending decision"
+/// exactly like any other never-registered id. Returns the number evicted.
+pub fn trimPending(pending: *std.json.ObjectMap, max_entries: usize, ttl_seconds: i64, now: i64) !usize {
+    const total = pending.count();
+    if (total == 0) return 0;
+    const ttl: i64 = if (ttl_seconds > 0) ttl_seconds else std.math.maxInt(i64);
+    if (total <= max_entries and ttl == std.math.maxInt(i64)) return 0;
+    const alloc = util.scratch();
+    const Key = struct {
+        id: []const u8,
+        registered: i64,
+    };
+    var keys = std.array_list.Managed(Key).init(alloc);
+    var it = pending.iterator();
+    while (it.next()) |e| {
+        const registered = util.getInt(e.value_ptr.*, "registeredAtEpochSeconds") orelse 0;
+        keys.append(.{ .id = e.key_ptr.*, .registered = registered }) catch return 0;
+    }
+    std.mem.sort(Key, keys.items, {}, struct {
+        fn lt(_: void, a: Key, b: Key) bool {
+            if (a.registered != b.registered) return a.registered < b.registered;
+            return std.mem.lessThan(u8, a.id, b.id);
+        }
+    }.lt);
+    var evicted: usize = 0;
+    var remaining = total;
+    for (keys.items) |k| {
+        const expired = ttl != std.math.maxInt(i64) and k.registered < now - ttl;
+        if (!expired and remaining <= max_entries) break;
+        _ = pending.orderedRemove(k.id);
+        remaining -= 1;
+        evicted += 1;
+    }
+    return evicted;
+}
 
 pub fn identityObject(alloc: Allocator, capability: []const u8, decision_id: []const u8, generation: i64, created: i64) !util.Value {
     var o = util.objAlloc(alloc);

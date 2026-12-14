@@ -341,12 +341,14 @@ pub const AutoPolicy = struct {
 
 fn freshState(alloc: Allocator) util.Value {
     var o = util.objAlloc(alloc);
-    putFresh(&o) catch {};
+    putFresh(&o, alloc) catch {};
     return o;
 }
 
-fn putFresh(o: *util.Value) !void {
-    const alloc = std.heap.page_allocator;
+/// Nested containers must come from the caller's allocator: `freshState` runs
+/// on the request arena for every health/diagnose call, so allocating them from
+/// the page allocator leaked one object map (a few kB of mmap) per request.
+fn putFresh(o: *util.Value, alloc: Allocator) !void {
     try util.putInt(o, "lastAutoAtEpochSeconds", 0);
     try util.put(o, "lastByRecommendation", util.objAlloc(alloc));
     try util.put(o, "mutationTimes", util.arrAlloc(alloc));

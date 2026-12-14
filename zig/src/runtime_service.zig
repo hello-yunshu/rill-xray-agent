@@ -35,6 +35,13 @@ pub const Config = struct {
     socket_path: []const u8 = "/run/rill-xray-agent/runtime.sock",
     max_concurrency: u64 = 32,
     max_completed: i64 = 4096,
+    /// Bound on unresolved registrations and their age. Both are configurable
+    /// (`--max-pending`, `--pending-ttl-seconds`); 0 disables the limit. A
+    /// daemon that never trims `pending` grows without bound because every
+    /// unresolved `register` (and every `diagnose` self-registration) leaves an
+    /// entry behind forever.
+    max_pending: i64 = 4096,
+    pending_ttl_seconds: i64 = 24 * 60 * 60,
     ledger_max_entries: i64 = 0,
     ledger_max_bytes: ?i64 = null,
     replay_protection_seconds: i64 = 21600,
@@ -122,6 +129,8 @@ pub const RuntimeService = struct {
             cfg.ledger_max_bytes orelse 0,
             cfg.replay_protection_seconds,
         );
+        self.state.max_pending = cfg.max_pending;
+        self.state.pending_ttl_seconds = cfg.pending_ttl_seconds;
         self.audit = try audit_mod.AuditLog.initLazy(alloc, audit_dir);
         self.ops = try op_mod.OperationLog.init(alloc, ops_dir, self.audit, &self.state.ledger);
         const ops_report = try self.ops.recover();
@@ -287,7 +296,7 @@ pub const RuntimeService = struct {
     fn txRegister(c: ?*anyopaque, s: *util.Value) anyerror!op_mod.TxOutcome {
         const ctx: *RegisterCtx = @ptrCast(@alignCast(c.?));
         const svc = ctx.svc;
-        const ident = try state_mod.identityObject(svc.alloc, ctx.capability, ctx.decision_id, ctx.generation, ctx.created);
+        const ident = try state_mod.identityObject(svc.reqAlloc(), ctx.capability, ctx.decision_id, ctx.generation, ctx.created);
         const pending = state_mod.RuntimeState.pendingMap(s);
         const completed = state_mod.RuntimeState.completedMap(s);
         var existing: ?util.Value = null;
@@ -315,22 +324,25 @@ pub const RuntimeService = struct {
                 return error.TxAbort;
             }
             const ih = util.getStr(t, "identityHash") orelse "";
-            const want = try util.digestHex(svc.alloc, ident);
+            const want = try util.digestHex(svc.reqAlloc(), ident);
             if (util.eql(ih, &want)) return txResult(svc, .{ .string = "idempotent" });
             ctx.diag.code = "contractViolation";
             ctx.diag.message = "decision ID different identity";
             return error.TxAbort;
         }
-        var entry = util.objAlloc(svc.alloc);
+        var entry = util.objAlloc(svc.reqAlloc());
         try util.put(&entry, "identity", ident);
         try util.put(&entry, "rootResult", .null);
         try util.putInt(&entry, "registeredAtEpochSeconds", util.nowSeconds());
-        try pending.put(svc.reqAlloc(), try svc.alloc.dupe(u8, ctx.decision_id), entry);
+        // The pending map itself lives in the request arena, so its key must
+        // too: a process-allocated key here was never freed (one per register).
+        try pending.put(svc.reqAlloc(), try svc.reqAlloc().dupe(u8, ctx.decision_id), entry);
+        _ = state_mod.trimPending(pending, @intCast(@max(svc.state.max_pending, 0)), svc.state.pending_ttl_seconds, util.nowSeconds()) catch {};
         return txResult(svc, .{ .string = "registered" });
     }
 
     fn txResult(svc: *RuntimeService, status: util.Value) op_mod.TxOutcome {
-        var r = util.objAlloc(svc.alloc);
+        var r = util.objAlloc(svc.reqAlloc());
         util.put(&r, "status", status) catch {};
         return .{ .result = r, .idempotent = status == .string and util.eql(status.string, "idempotent") };
     }
@@ -1160,7 +1172,7 @@ pub const RuntimeService = struct {
         const closed = self.state.ledger.count();
         try util.putInt(&o, "closed", closed);
         try util.putInt(&o, "closedLedger", closed);
-        try util.putInt(&o, "activeOperations", self.ops.pendingCount() catch -1);
+        try util.putInt(&o, "activeOperations", self.ops.pendingCount(self.reqAlloc()) catch -1);
         try util.put(&o, "acl", try self.acl.describe(self.reqAlloc()));
         try util.put(&o, "queue", try self.queue.metrics(self.reqAlloc()));
         try util.putBool(&o, "recoveryRequired", self.recovery_required);

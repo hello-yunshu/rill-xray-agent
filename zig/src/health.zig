@@ -141,7 +141,7 @@ pub fn health(
         };
     }
     if (ops) |o| {
-        const pending = o.pendingCount() catch blk: {
+        const pending = o.pendingCount(alloc) catch blk: {
             // An unreadable WAL is a failure, not "zero pending operations".
             try util.append(&reasons, .{ .string = "operation_wal_unreadable" });
             break :blk 1;

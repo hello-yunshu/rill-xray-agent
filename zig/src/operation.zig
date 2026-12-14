@@ -67,18 +67,18 @@ pub const OperationLog = struct {
         };
     }
 
-    fn terminalPath(self: *OperationLog, op_id: []const u8) ![]u8 {
-        return std.fmt.allocPrint(self.alloc, "{s}/op-{s}.terminal.json", .{ self.root, op_id });
+    fn terminalPath(self: *OperationLog, alloc: Allocator, op_id: []const u8) ![]u8 {
+        return std.fmt.allocPrint(alloc, "{s}/op-{s}.terminal.json", .{ self.root, op_id });
     }
 
-    fn intentPath(self: *OperationLog, op_id: []const u8) ![]u8 {
-        return std.fmt.allocPrint(self.alloc, "{s}/op-{s}.intent.json", .{ self.root, op_id });
+    fn intentPath(self: *OperationLog, alloc: Allocator, op_id: []const u8) ![]u8 {
+        return std.fmt.allocPrint(alloc, "{s}/op-{s}.intent.json", .{ self.root, op_id });
     }
 
     /// Number of pending intents. An unreadable WAL is an error, never "0
     /// pending": the mutation fence and health both depend on this.
-    pub fn pendingCount(self: *OperationLog) !i64 {
-        const list = try self.intentsStrict();
+    pub fn pendingCount(self: *OperationLog, alloc: Allocator) !i64 {
+        const list = try self.intentsStrict(alloc);
         return @intCast(list.items.len);
     }
 
@@ -113,10 +113,10 @@ pub const OperationLog = struct {
     ) !ExecResult {
         var lock = try fs.FileLock.acquire(self.lock_path);
         defer lock.release();
-        const pending = try self.intentsStrict();
+        const pending = try self.intentsStrict(util.scratch());
         if (pending.items.len > 0) return OpError.RecoveryRequired;
 
-        const op_id = randomHex(self.alloc) catch return OpError.Io;
+        const op_id = randomHex(util.scratch()) catch return OpError.Io;
         const pre_sha = try stateSha(state_path);
         var loaded: util.Value = undefined;
         if (fs.exists(state_path)) {
@@ -155,7 +155,7 @@ pub const OperationLog = struct {
         try util.putStr(&intent, "actorType", actor_type);
         try util.putStr(&intent, "actorId", actor_id);
 
-        const ipath = try self.intentPath(op_id);
+        const ipath = try self.intentPath(util.scratch(), op_id);
         fs.writeJson(self.alloc, ipath, intent, 0o600) catch return OpError.Io;
         try fs.fsyncDir(self.root);
         try fault(FAULT_INTENT);
@@ -175,7 +175,7 @@ pub const OperationLog = struct {
         try util.putStr(&terminal, "operationId", op_id);
         try util.putStr(&terminal, "kind", kind);
         try util.putInt(&terminal, "completedAtEpochSeconds", now);
-        fs.writeJson(self.alloc, try self.terminalPath(op_id), terminal, 0o600) catch return OpError.Io;
+        fs.writeJson(self.alloc, try self.terminalPath(util.scratch(), op_id), terminal, 0o600) catch return OpError.Io;
         try fs.fsyncDir(self.root);
         try fault(FAULT_TERMINAL);
         try self.removeIntent(ipath);
@@ -259,9 +259,13 @@ pub const OperationLog = struct {
         defer lock.release();
         // Failing to enumerate the WAL (unreadable directory, I/O error) is a
         // hard error: "no intents" must never be inferred from a failed read.
-        const list = try self.intentsStrict();
+        // Recovery runs once at startup, so its scratch allocations live in a
+        // local arena that is released when the pass ends.
+        var arena = std.heap.ArenaAllocator.init(self.alloc);
+        defer arena.deinit();
+        const list = try self.intentsStrict(arena.allocator());
         for (list.items) |name| {
-            self.recoverOne(name, &report) catch |err| {
+            self.recoverOne(arena.allocator(), name, &report) catch |err| {
                 try report.unresolved.append(try self.unresolvedEntry(name, err));
             };
         }
@@ -280,14 +284,17 @@ pub const OperationLog = struct {
         return o;
     }
 
-    fn intentsStrict(self: *OperationLog) !std.array_list.Managed([]const u8) {
-        var out = std.array_list.Managed([]const u8).init(self.alloc);
+    fn intentsStrict(self: *OperationLog, alloc: Allocator) !std.array_list.Managed([]const u8) {
+        var out = std.array_list.Managed([]const u8).init(alloc);
         // A WAL directory that does not exist yet has no intents; anything
         // that is present but unreadable must surface as an error.
-        const names = fs.listNamesStrict(self.alloc, self.root) catch |err| switch (err) {
+        const names = fs.listNamesStrict(alloc, self.root) catch |err| switch (err) {
             error.FileNotFound, error.NotDir => return out,
             else => return err,
         };
+        // The name strings are handed to the caller; only the array of slices
+        // is transient (it used to leak one block per call, per request).
+        defer alloc.free(names);
         for (names) |name| {
             if (util.startsWith(name, "op-") and util.endsWith(name, ".intent.json")) try out.append(name);
         }
@@ -304,8 +311,8 @@ pub const OperationLog = struct {
     /// (the intent is kept and reported unresolved) and is never swallowed.
     /// The intent is only deleted after state, ledger, audit and terminal are
     /// all durable.
-    fn recoverOne(self: *OperationLog, intent_name: []const u8, report: *RecoverReport) !void {
-        const ipath = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, intent_name });
+    fn recoverOne(self: *OperationLog, alloc: Allocator, intent_name: []const u8, report: *RecoverReport) !void {
+        const ipath = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ self.root, intent_name });
         var parsed = try fs.readJsonStrict(self.alloc, ipath);
         defer parsed.deinit();
         const intent = parsed.value;
@@ -327,7 +334,7 @@ pub const OperationLog = struct {
                 if (util.getStr(ev, "eventHash")) |h| audit_written = try a.containsHash(h);
             }
         }
-        const terminal_path = try self.terminalPath(op_id);
+        const terminal_path = try self.terminalPath(alloc, op_id);
         const terminal_exists = (try fs.statTry(terminal_path)) != null;
         const ledger_ok = try self.ledgerAppliedStrict(mutations);
 
@@ -355,7 +362,7 @@ pub const OperationLog = struct {
             if (event) |ev| {
                 if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
-            try self.finish(op_id, kind);
+            try self.finish(alloc, op_id, kind);
             try report.recovered.append(op_id);
             return;
         }
@@ -364,7 +371,7 @@ pub const OperationLog = struct {
             if (event) |ev| {
                 if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
-            try self.finish(op_id, kind);
+            try self.finish(alloc, op_id, kind);
             try report.recovered.append(op_id);
             return;
         }
@@ -374,7 +381,7 @@ pub const OperationLog = struct {
                     if (self.audit) |a| try a.commitEvent(ev);
                 }
             }
-            try self.finish(op_id, kind);
+            try self.finish(alloc, op_id, kind);
             try report.recovered.append(op_id);
             return;
         }
@@ -389,7 +396,7 @@ pub const OperationLog = struct {
             } else if (audit_written) {
                 const ps = util.get(intent, "postState") orelse return OpError.OperationError;
                 try fs.writeJson(self.alloc, state_path, ps, 0o600);
-                try self.finish(op_id, kind);
+                try self.finish(alloc, op_id, kind);
                 try report.recovered.append(op_id);
             } else {
                 if (self.audit) |a| {
@@ -411,19 +418,15 @@ pub const OperationLog = struct {
         try fs.fsyncDir(self.root);
     }
 
-    fn finish(self: *OperationLog, op_id: []const u8, kind: []const u8) !void {
+    fn finish(self: *OperationLog, alloc: Allocator, op_id: []const u8, kind: []const u8) !void {
         var t = util.objAlloc(util.scratch());
         try util.putInt(&t, "schemaVersion", 1);
         try util.putStr(&t, "operationId", op_id);
         try util.putStr(&t, "kind", kind);
         try util.putInt(&t, "completedAtEpochSeconds", util.nowSeconds());
-        try fs.writeJson(self.alloc, try self.terminalPath(op_id), t, 0o600);
+        try fs.writeJson(self.alloc, try self.terminalPath(alloc, op_id), t, 0o600);
         try fs.fsyncDir(self.root);
-        try self.removeIntent(try self.intentPath(op_id));
-    }
-
-    pub fn healthName(self: *OperationLog) ![]const u8 {
-        return if (try self.pendingCount() > 0) "recovery-required" else "ready";
+        try self.removeIntent(try self.intentPath(alloc, op_id));
     }
 };
 
@@ -469,7 +472,7 @@ test "WAL recovery cancels a pre-state intent and completes a post-state one" {
     const report = try log.recover();
     try std.testing.expectEqual(@as(usize, 1), report.cancelled.items.len);
     try std.testing.expectEqual(@as(usize, 0), report.unresolved.items.len);
-    try std.testing.expectEqual(@as(i64, 0), try log.pendingCount());
+    try std.testing.expectEqual(@as(i64, 0), try log.pendingCount(a));
     const gone = try fs.existsStrict(try std.fmt.allocPrint(a, "{s}/op-abc123.intent.json", .{ops_root}));
     try std.testing.expect(!gone);
 }
@@ -494,7 +497,7 @@ test "WAL recovery keeps an unknown-state intent unresolved instead of guessing"
     // The fence stays up: the intent is still on disk and pendingCount says so.
     const still = try fs.existsStrict(try std.fmt.allocPrint(a, "{s}/op-def456.intent.json", .{ops_root}));
     try std.testing.expect(still);
-    try std.testing.expectEqual(@as(i64, 1), try log.pendingCount());
+    try std.testing.expectEqual(@as(i64, 1), try log.pendingCount(a));
     // And the mutation fence refuses new transactions while it is pending.
     const cb_state = util.objAlloc(a);
     try std.testing.expectError(OpError.RecoveryRequired, log.execute(
@@ -539,5 +542,5 @@ test "WAL recovery reports a write failure instead of silently closing the inten
     defer fs.chmod(ops_root, 0o700);
     const report = try log.recover();
     try std.testing.expectEqual(@as(usize, 1), report.unresolved.items.len);
-    try std.testing.expectEqual(@as(i64, 1), try log.pendingCount());
+    try std.testing.expectEqual(@as(i64, 1), try log.pendingCount(a));
 }
