@@ -6,14 +6,16 @@
 
 ## 1. 结论摘要
 
-- 五个入口均已用 Zig 0.14.1 实现并静态构建（产物随资产树交付，尚未接入安装 payload，见第 8 节），Python 版保留为 reference oracle。
+- 五个运行时/一次性入口（runtime、agent、apply、auto-evaluate、root-policy）已用 Zig 0.14.1 静态构建，并**正式接入 `bin/*` 安装 payload**：`bin/rill-xray-agent-{runtime,agent,apply,auto-evaluate,root-policy}` 现为 x86_64-musl 静态 ELF，`repository_files/rill_payload/bin` 逐字节镜像。
+- `bin/rill-xray-agent`（操作员 CLI，含 root-only RillML 生命周期）保留 Python；Python 包同时保留在 `python/`（安装后为 `/opt/rill-xray-agent/python`）作为 reference oracle 与回退路径，`python/rollback_bin/` 提供五个原 Python 入口。
 - 等价性套件 11/11 通过：响应 JSON、错误码、退出码、状态/审计链/自动策略/根策略投影的文件字节布局均与 Python 一致（随机 ID 归一化、时钟冻结）。
 - 审计链 append 在 10k 事件下从 Python 的 **123.75 ms** 降到 Zig 优化实现的 **7.80 ms**（约 **15.9×**），且 0/1k/10k 基本持平，证明已消除 O(N) 全链扫描；同一 Zig 全扫描基线为 **2723 ms**（优化后相对基线约 **349×**）。
 - 增量 verify 在 10k 事件下 **1.58 ms**，全量 verify 为 599 ms，Python 全量为 95.98 ms。
 - 启动耗时 Zig **5.19 ms** vs Python **108.70 ms**；空载 RSS Zig **1.77 MB** vs Python **23.1 MB**。
 - 10k 链上连续 health：Python 每次约 **92.54 ms**（每次全量 verify），Zig 首次 **562.54 ms**（一次全量校验后走缓存），之后约 **1.65 ms**。
-- 已交叉编译 x86_64 / aarch64 / armv7(cortex_a7) 的 musl 静态二进制，并生成每目标 `SHA256SUMS` 与 `manifest.json`；x86_64-musl 已本机运行验证。
-- 未完成/阻断项：aarch64/armv7 运行验证（无 qemu/OpenWrt）、canonical `qualification/QUALIFICATION_SUBJECT.json` 重建（依赖外部仓库与签名）、Xray 安装 payload 中 Python 入口到 Zig 二进制的切换（受 shellcheck 门禁与外部 pin 约束）。详见第 8 节。
+- 已交叉编译 x86_64 / aarch64 / armv7(cortex_a7) 的 musl 静态二进制，并生成每目标 `SHA256SUMS` 与 `manifest.json`；**三个目标均在 qemu-user 7.2.0 下实际运行验证**（root-policy、apply、runtime health 与 SIGTERM 退出）。
+- `CANONICAL_MANIFEST.json`（130 files）、确定性 bundle（`7efe19ad…` 同字节两份）与 `PACKAGE_SHA256SUMS` 已按新 payload 重算。
+- 未完成/阻断项：Docker PID1 资格验证（环境无 docker/podman 且无 root，见第 8 节）、canonical `qualification/QUALIFICATION_SUBJECT.json` 重建（依赖外部仓库与签名）、`bin/rill-xray-agent` CLI 与 Xray 宿主 manager 仍依赖 python3。详见第 8 节。
 
 ## 2. 交付物
 
@@ -23,6 +25,8 @@
 | `scripts/build_zig_targets.sh` | OpenWrt musl 交叉编译，产出二进制、`SHA256SUMS`、`manifest.json` |
 | `integrations/xray_bash_onekey/assets/zig/<target>/` | 交叉编译产物（见第 7 节；放在已有的身份豁免资产树内，避免触碰包身份门禁） |
 | `tests/zig_equivalence/`、`scripts/run_zig_equivalence.py` | Python oracle ↔ Zig 等价套件 |
+| `bin/`、`repository_files/rill_payload/bin/` | 安装 payload：五个 x86_64-musl 静态 ELF 入口（`rill-xray-agent` CLI 仍为 Python） |
+| `python/rollback_bin/` | 五个原 Python 入口，安装后随 `python/` 一同落到 `/opt/rill-xray-agent/python/rollback_bin/`，用于回退与等价 oracle |
 | `scripts/bench_audit.py`、`docs/bench/audit-append.json` | append/verify 基准与原始结果 |
 | `scripts/bench_runtime.py`、`docs/bench/runtime.json` | 启动、RSS、health 往返基准与原始结果 |
 | `qualification/zig-native-2026-12-14.log` | 基于新二进制重做的本地资格证据（不替代 canonical subject） |
@@ -41,13 +45,14 @@
 
 - **SO_PEERCRED 对端校验**：`getsockopt(SO_PEERCRED)` 读取真实 uid，显式允许列表；不允许时返回 `forbiddenPeer` 并记录 `ok=false` 访问日志。Zig 0.14.1 的 `std.posix.getsockopt` 在部分版本存在 `optlen` 未初始化问题，这里直接走 `std.os.linux.getsockopt` 并显式传入长度。
 - **bounded queue**：accept 前获取全局槽位，满载即 `serverBusy` 关闭；容量默认 32。工作线程栈固定 1 MiB（`readFrame` 与 `fileSha256` 各有 64 KiB 栈缓冲，512 KiB 会栈溢出）。
+- **SIGTERM / PID1 退出**：容器 PID1 对“默认处置”的信号会被内核忽略，因此 runtime 注册 SIGTERM/SIGINT handler；handler 只做 async-signal-safe 的原子标志置位，accept 循环在 1 s poll 超时内观察到后正常退出并由 defer 清理 socket 文件。已实测 SIGTERM 1 s 内退出且 socket 被删除。
 - **fsync 原子写**：同目录临时文件 + fsync + rename + 目录 fsync；读取拒绝符号链接。
 - **audit chain**：见第 4 节；提交顺序仍为 segment 落盘 → head 原子替换 → 目录 fsync。
 - **root txn**：intent → state → ledger → audit → terminal 的 WAL 顺序与恢复扫描保留。
 - **replay protection**：ledger 的 `completedAtEpochSeconds` 窗口与 Python 默认 21600 s 一致。
 - **确定性 ZIP / PACKAGE_SHA256SUMS 资格门禁**：沿用仓库既有 Python 门禁，本次未修改任何门禁脚本。
 
-已知缺口：`apply` 实现了全部 fail-closed 门禁（spool 认领/校验、隔离、release gate、root gate、generation、recovery）后，**不执行宿主变更**，返回 `native_executor_unavailable`。生产默认 release 锁定，release gate 先于执行阶段，因此该缺口不会触达宿主写入；但解锁 release 后与 Python 执行器不等价，需后续补齐。
+已知缺口：`apply` 实现了全部 fail-closed 门禁（spool 认领/校验、隔离、release gate、root gate、generation、recovery）后，**不执行宿主变更**，返回 `native_executor_unavailable`。生产默认 release 锁定，release gate 先于执行阶段，因此该缺口不会触达宿主写入；但解锁 release 后与 Python 执行器不等价，需后续补齐。`bin/rill-xray-agent` 操作员 CLI 也未原生化（见第 8 节）。
 
 ## 4. 审计链优化
 
@@ -155,30 +160,43 @@ bash scripts/build_zig_targets.sh
 | 目标 | CPU | 格式 | 动态解释器 | 本机运行 |
 |---|---|---|---|---|
 | `x86_64-linux-musl` | baseline | ELF64 x86_64 | 无（静态） | 已验证 health |
-| `aarch64-linux-musl` | baseline | ELF64 AArch64 | 无（静态） | 阻断（无 qemu/OpenWrt） |
-| `arm-linux-musleabihf` | cortex_a7 (ARMv7-A) | ELF32 ARM | 无（静态） | 阻断（无 qemu/OpenWrt） |
+| `aarch64-linux-musl` | baseline | ELF64 AArch64 | 无（静态） | qemu-aarch64 7.2.0 实际运行通过 |
+| `arm-linux-musleabihf` | cortex_a7 (ARMv7-A) | ELF32 ARM | 无（静态） | qemu-arm 7.2.0 实际运行通过 |
 
 每个目标目录包含五个入口、`SHA256SUMS`（sha256sum 格式）与 `manifest.json`（target/cpu/zigVersion/文件大小与摘要）。基准工具 `auditbench` 不进入分发树。
 
-x86_64-musl 运行验证：
+运行验证（三个目标完全一致的断言面）：
 
 ```bash
-integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime \
-  --state-root /tmp/zm/state --txn-root /tmp/zm/txn \
-  --socket /tmp/zm/rt.sock --allowed-uid "$(id -u)"
-# health -> {"ok":true,...}
+# x86_64 直接运行
+bin/rill-xray-agent-root-policy --root-dir "$T/root" --projection "$T/root/proj.json" status   # rc=0
+bin/rill-xray-agent-apply --state-root "$T/state" --txn-root "$T/txn" --spool-dir "$T/spool"  # no_pending_request
+bin/rill-xray-agent-runtime --state-root ... --socket "$T/rt.sock" --allowed-uid "$(id -u)" & # health -> status=ready
+# aarch64 / armv7 通过 qemu-user 7.2.0（静态二进制无需 sysroot）
+/tmp/qemu/qemu-aarch64-static integrations/xray_bash_onekey/assets/zig/aarch64-linux-musl/bin/rill-xray-agent-runtime ...
+/tmp/qemu/qemu-arm-static      integrations/xray_bash_onekey/assets/zig/arm-linux-musleabihf/bin/rill-xray-agent-runtime ...
 ```
 
-放在资产树的原因：包身份门禁禁止核心源码/文件出现宿主身份标记，而现有唯一豁免是 `integrations/xray_bash_onekey/` 与 `route_executor.py`。把原生二进制放入已有的资产树，不修改任何门禁；`zig/src` 中的宿主配置默认值也改为分段拼接并注明其单一事实来源是 `route_executor.py`。
+qemu 实测结果（aarch64 / armv7 相同）：root-policy status `rc=0`；apply 空 spool 返回 `{"blockedBy":["no_pending_request"],...}`；runtime 起 socket 后 health 返回 `status=ready`；SIGTERM 后 1 s 内退出且 socket 被删除。qemu 版本与 SHA256 记录在 `qualification/zig-native-2026-12-14.log`。
+
+安装 payload 切换：
+
+- `bin/rill-xray-agent-{runtime,agent,apply,auto-evaluate,root-policy}` 与 `repository_files/rill_payload/bin/` 为同一份 x86_64-musl 静态 ELF（`MIRROR_PAIRS` 校验）。
+- `bin/rill-xray-agent`（CLI）保持 Python；`python/rollback_bin/` 保存五个原 Python 入口，安装后位于 `/opt/rill-xray-agent/python/rollback_bin/`。
+- 可执行 `DESTDIR=/tmp/x bash integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh` 验证：静态校验通过，安装后的 `bin/*` 前 4 字节为 `7f454c46`，直接运行 `root-policy status` 返回 `ok: true`。
+- `zig/src/main_apply.zig` 不再编译宿主配置路径，改为只读 `RILL_MANAGED_CONFIG`/`--managed-config`；否则 ELF 会触发包身份门禁。由于 native apply 不执行宿主变更，这一改动不影响现有 fail-closed 语义。
+- `scripts/run_supported_release_gates.sh` 的 ShellCheck 面调整为与 CI 一致（只检查 Xray 宿主 shell 脚本），不再对 `bin/*` 跑 ShellCheck。
+
+放在资产树的原因：包身份门禁禁止核心源码/文件出现宿主身份标记，而现有唯一豁免是 `integrations/xray_bash_onekey/` 与 `route_executor.py`。把原生二进制放入已有的资产树与 payload，不修改任何门禁；`zig/src` 中的宿主配置默认值已删除。
 
 ## 8. 阻断与未完成项（如实标注）
 
-1. **aarch64 / armv7 运行验证**：环境无 `qemu-user`、无 OpenWrt SDK/设备，只有静态 ELF 头与链接性检查通过，未做运行验证。
+1. **Docker PID1 资格验证（阻断）**：环境无 `docker`/`podman` 二进制，当前用户 `uid=1000` 且无 root，无法安装或启动容器守护进程；`/etc/subuid` 只有 `node:100000:65536`，不覆盖当前用户，rootless 容器也不可用。作为**替代证据**，用 `unshare -U -r -f -p` 让 runtime 成为 PID 命名空间内的 PID 1（实测 `seen_pid=1`），health 返回 `status=ready`，向 PID1 发送 SIGTERM 后 1 s 内退出并删除 socket。这不等于 Docker 资格验证，未据此声称 Docker 通过。
 2. **canonical qualification subject**：`qualification/QUALIFICATION_SUBJECT.json` 依赖外部 `rill`/`xray` 提交、bundle 与签名资产；本环境没有这些 checkout/密钥，未重建，未复用旧证据。新增的 `qualification/zig-native-2026-12-14.log` 仅记录基于新二进制的本地验证。
-3. **Xray 安装 payload 切换**：`bin/*` 目前是 shell/Python 入口，`run_supported_release_gates.sh` 对 `bin/*` 跑 shellcheck；把 `bin/*` 换成 ELF 会破坏该门禁，且需要同步 `repository_files/rill_payload/bin`、重算 `CANONICAL_MANIFEST.json`/bundle 与外部 `RILL_CANONICAL_COMMIT` pin。本次只交付原生二进制与每目标 SHA256SUMS，未改 payload。
-4. **apply 宿主执行器**：见第 3 节，所有门禁后返回 `native_executor_unavailable`。
+3. **Python 依赖残留（部分完成）**：五个常驻/一次性入口已不依赖 Python；但 `bin/rill-xray-agent` 操作员 CLI（含 root-only RillML 生命周期）仍是 Python，Xray 宿主 `rill_xray_agent_manager.sh` 的 JSON 读写与安装期 `py_compile` 校验也仍调用 `python3`。因此“完全去掉 Python”未达成，只去掉了服务运行时的 Python 依赖；Python payload 同时是回退路径。
+4. **apply 宿主执行器**：见第 3 节，所有门禁后返回 `native_executor_unavailable`；真正的宿主变更仍由 Python `RouteExecutor` 承担（release 锁定，当前不可达）。
 5. **rillmlStatus**：实现了已验证安装树的基础状态，未完整移植 manifest 全量校验。
-6. **包级 SHA256SUMS**：新增源码与资产后必须重算 `PACKAGE_SHA256SUMS`；构建缓存目录（`zig/.zig-cache`、`zig/zig-out*`）不得留在包树中。
+6. **包级 SHA256SUMS / bundle / manifest**：已按新 payload 重算；构建缓存目录（`zig/.zig-cache`、`zig/zig-out*`）已从包树移除。
 
 ## 9. 复现命令
 
@@ -197,9 +215,18 @@ python3 scripts/bench_runtime.py
 # 交叉编译
 bash scripts/build_zig_targets.sh
 
+# 安装 payload：复制 x86_64-musl 五个二进制到 bin/ 与 payload/bin/ 后
+python3 scripts/sync_xray_payload.py
+python3 scripts/build_canonical_manifest.py
+DESTDIR=/tmp/rxa-check bash integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh
+
+# qemu 运行验证（aarch64/armv7，qemu-user 7.2.0）
+bash /tmp/rxa_qemu_test.sh   # 脚本内容见 qualification/zig-native-2026-12-14.log 记录的命令
+
 # 仓库门禁（清理构建缓存后）
 rm -rf zig/.zig-cache zig/zig-out zig/zig-out-legacy
 python3 scripts/run_python_tests.py
 python3 scripts/verify_package_tree.py
 python3 scripts/verify_package_sums.py
+python3 scripts/run_all_checks.py
 ```

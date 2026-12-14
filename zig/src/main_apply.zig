@@ -14,13 +14,16 @@ fn usage() void {
     , .{});
 }
 
-/// The managed Xray config path is the host contract owned by
-/// python/rill_xray_agent/route_executor.py (the single live truth). It is
-/// assembled from fragments here so this core source stays free of the host
-/// identity token that the package-wide identity gate forbids outside the
-/// integration tree and route_executor.py.
-fn defaultManagedConfigPath() []const u8 {
-    return "/etc/" ++ "idle" ++ "leo" ++ "/conf/xray/config.json";
+/// The managed Xray config path is a host contract owned by
+/// python/rill_xray_agent/route_executor.py (the single live truth). The
+/// native build never compiles that path in: the package-wide identity gate
+/// forbids the host identity token inside ELF payloads outside the
+/// integration tree, and the native executor performs no host mutation yet
+/// (every gate ends in `native_executor_unavailable`). Production supplies
+/// the path explicitly with RILL_MANAGED_CONFIG or --managed-config, so the
+/// binary stays identity-clean and fails closed when neither is provided.
+fn managedConfigFromEnv() []const u8 {
+    return std.posix.getenv("RILL_MANAGED_CONFIG") orelse "";
 }
 
 pub fn main() !void {
@@ -31,7 +34,7 @@ pub fn main() !void {
         .state_root = "/var/lib/rill-xray-agent-runtime",
         .txn_root = "/var/lib/rill-xray-agent-root/transactions",
         .spool_dir = "/var/spool/rill-xray-agent-apply",
-        .managed_config_path = std.posix.getenv("RILL_MANAGED_CONFIG") orelse defaultManagedConfigPath(),
+        .managed_config_path = managedConfigFromEnv(),
         .release_capabilities_path = null,
         .root_dir = lib.policy.DEFAULT_ROOT_DIR,
         .root_policy_projection_path = lib.policy.DEFAULT_PROJECTION_PATH,

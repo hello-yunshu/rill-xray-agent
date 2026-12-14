@@ -120,7 +120,6 @@ const Server = struct {
     queue: *BoundedQueue,
     handler: Handler,
     ctx: *anyopaque,
-    stop_flag: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     listen_fd: std.posix.socket_t = -1,
     path: []const u8,
 };
@@ -136,6 +135,13 @@ fn workerMain(w: *Worker) void {
     defer w.server.queue.release();
     w.server.handler(w.server.ctx, w.fd, w.creds);
 }
+
+/// Process-wide stop request. A PID1 in a container ignores signals whose
+/// disposition is "default", so the runtime must install a handler; that
+/// handler can only perform async-signal-safe work, hence a lock-free atomic
+/// store. The poll below wakes within 1s and then unwinds normally (the
+/// deferred cleanup removes the socket).
+var stop_requested = std.atomic.Value(bool).init(false);
 
 pub fn serve(alloc: Allocator, path: []const u8, capacity: u64, ctx: *anyopaque, handler: Handler) !void {
     const queue = try alloc.create(BoundedQueue);
@@ -169,13 +175,13 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
         alloc.destroy(server);
     }
 
-    while (!server.stop_flag.load(.acquire)) {
+    while (!stop_requested.load(.acquire)) {
         var poll_fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
         const ready = std.posix.poll(&poll_fds, 1000) catch 0;
         if (ready == 0) continue;
         if (poll_fds[0].revents & std.posix.POLL.IN == 0) continue;
         const conn = std.posix.accept(fd, null, null, std.posix.SOCK.CLOEXEC) catch continue;
-        if (server.stop_flag.load(.acquire)) {
+        if (stop_requested.load(.acquire)) {
             std.posix.close(conn);
             break;
         }
@@ -205,11 +211,8 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
     }
 }
 
-pub fn requestStop(path: []const u8) void {
-    const addr = std.net.Address.initUnix(path) catch return;
-    const fd = std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0) catch return;
-    defer std.posix.close(fd);
-    std.posix.connect(fd, &addr.any, addr.getOsSockLen()) catch return;
+pub fn requestStop() void {
+    stop_requested.store(true, .release);
 }
 
 /// Read one newline-terminated frame (bounded by MAX_FRAME_BYTES).

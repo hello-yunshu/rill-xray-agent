@@ -6,10 +6,8 @@ const fs = lib.fsutil;
 const ipc = lib.ipc;
 const svc = lib.runtime_service;
 
-var g_stop_path: ?[]const u8 = null;
-
 fn onSignal(_: c_int) callconv(.c) void {
-    if (g_stop_path) |p| ipc.requestStop(p);
+    ipc.requestStop();
 }
 
 fn sendError(fd: std.posix.socket_t, rid: []const u8, code: []const u8, message: []const u8, alloc: std.mem.Allocator) void {
@@ -129,7 +127,6 @@ pub fn main() !void {
     }
     cfg.allowed_uids = allowed.items;
     const service = try svc.RuntimeService.init(alloc, cfg);
-    g_stop_path = cfg.socket_path;
     var act = std.posix.Sigaction{
         .handler = .{ .handler = onSignal },
         .mask = std.mem.zeroes(std.posix.sigset_t),

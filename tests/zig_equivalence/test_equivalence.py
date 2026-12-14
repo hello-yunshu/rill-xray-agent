@@ -21,9 +21,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import REPO, ZIG_BIN, RuntimePair, canonical, normalized  # noqa: E402
 
+# The installed bin/ payload now ships the native Zig binaries; the Python
+# reference/rollback launchers live in python/rollback_bin and are the oracle.
 PY_CLI = {
-    'apply': REPO / 'bin' / 'rill-xray-agent-apply',
-    'root-policy': REPO / 'bin' / 'rill-xray-agent-root-policy',
+    'apply': REPO / 'python' / 'rollback_bin' / 'rill-xray-agent-apply',
+    'root-policy': REPO / 'python' / 'rollback_bin' / 'rill-xray-agent-root-policy',
 }
 ZIG_CLI = {
     'apply': ZIG_BIN / 'rill-xray-agent-apply',
