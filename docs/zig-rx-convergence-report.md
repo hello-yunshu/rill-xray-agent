@@ -10,7 +10,8 @@ ready 状态，不执行 merge、不打 Tag、不发 Release、不动下游。
 | 基线 `origin/main` | `bc6dc3e715bb169622a2ef7ed336eed8288ce7af` |
 | 审计时候选分支 | `trae/agent-dd3fefb891e86868` @ `f01f5d715590` |
 | 交付分支 | `trae/agent-edbe2550b44f4c36` |
-| 交付 HEAD | `ce5585041299458cfacf47b38c00c1bdd02170b9` |
+| 受验证的代码提交 | `ce5585041299458cfacf47b38c00c1bdd02170b9`（三工作流全绿） |
+| 交付 HEAD | 分支头，见 PR 首行；其后仅追加本报告与校验和，不改变构建/测试结果 |
 | PR | https://github.com/hello-yunshu/rill-xray-agent/pull/29 |
 | PR 状态 | `MERGEABLE` / `CLEAN`（全部必需检查通过） |
 | Zig | 0.17.1（官方稳定版，`ReleaseSafe`，静态，baseline CPU） |
