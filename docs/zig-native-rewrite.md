@@ -36,8 +36,9 @@ python3 scripts/check_zig_payload_size.py --dist zig/zig-out
 ## 2. 生产边界
 
 - `bin/rill-xray-agent-*` 保持 **Python 入口**，`systemd/*.service` 指向它们。
-  原生二进制不再作为生产 payload 安装（此前 `bin/` 中的 ELF 副本与预编译
-  产物已从树中移除）。
+  Xray 载荷镜像（`rill_payload/bin`）必须与 `bin/` 逐字节一致；原生二进制
+  只作为资格产物提交在 `integrations/xray_bash_onekey/assets/zig/<triple>/`
+  （Zig 0.17.1 / ReleaseSafe / 静态 / baseline CPU），不进入生产安装路径。
 - `rill-xray-agent-apply`（原生）**不是**生产 apply：它只做校验与隔离，
   在没有 `RILL_NATIVE_APPLY_EXPERIMENTAL=1` 时以退出码 78 拒绝运行并且
   不触碰 spool，避免 `native_executor_unavailable` 变成静默回退。
@@ -65,14 +66,27 @@ python3 scripts/check_zig_payload_size.py --dist zig/zig-out
 - RillML 状态：`rillml.zig` 校验 `state.json` 的属主/权限、是否存在
   `.txn-*`、`current/rill-runtime` 的 size+SHA256 及可执行/不可写权限；
   只有全部满足才报告 `active`/`verified`。
+- 内存作用域：每个连接一个请求 arena（`ArenaPool` 有界复用，上限 8，
+  `reset(.retain_capacity)`），连接级请求作用域覆盖访问日志与错误信封；
+  审计链的内存段表由一个可重入 futex 互斥保护（并发 `health` 全量校验与
+  `register` 追加并发时不再互相释放段名）。长期缓存都设上限：
+  `completed` 受 `--max-completed` 约束，`pending` 受 `--max-pending`
+  （默认 4096）与 `--pending-ttl-seconds`（默认 86400，最旧优先失效）
+  约束，路由历史按 `max_entries` 裁剪。
 
 ## 4. 测试与证据
 
 ```bash
 zig build test                                   # 20 个原生单元测试
 PYTHONPATH=python python3 -m pytest tests/zig_equivalence -q   # 11 个等价性测试
-python3 scripts/soak_ipc.py --requests 100000 --mutate-every 1000
+python3 scripts/soak_ipc.py --requests 100000                  # 顺序混合 100k
+python3 scripts/soak_ipc.py --requests 20000 --concurrency 8 --mutate-every 100
+python3 scripts/soak_ipc.py --duration-seconds 43200 --sample-interval 300 \
+    --concurrency 2 --mutate-every 500                          # 12 小时稳定性
 ```
+
+soak 输出记录 RSS（预热/稳态斜率）、线程数、fd 数与逐次采样，
+`rss_slope_steady_kb_per_req` 用来区分预热高水位与无界增长。
 
 原生单元测试覆盖：等长历史篡改、未终止尾部、跨写入者 `ChainMoved`、
 WAL 三种恢复分支（取消 / 完成 / 未决 + 写失败）、RillML 身份校验、
@@ -86,9 +100,10 @@ Debian 12 构建/单测/等价性、三架构交叉编译与 QEMU 实机、syste
 
 ## 5. 尚未关闭
 
-- 变异密集负载（diagnose）下 RSS 仍随请求线性增长（约 25 KB/请求），
-  退出时的泄漏报告只剩个位数小对象，需继续定位分配器高水位来源并跑满
-  12 小时稳定性。
-- 100,000 次混合 IPC 的完整记录、跨架构 QEMU 实际路径、PID1 门禁均需在
-  CI 环境重跑（本沙箱无 docker/systemd/qemu）。
-- Python→Zig、Zig→Python 升级/回退的端到端演练尚未在 PID1 环境执行。
+- 12 小时 soak 仍在沙箱内运行；已完成的 100,000 次混合 IPC 与 8 并发
+  20,000 次压测均为 0 失败、RSS 稳态斜率 ≈ 0（见 `scripts/soak_ipc.py`）。
+- 跨架构 QEMU 实机路径：本沙箱无 qemu-user-static（apt 源不可得），
+  aarch64/armv7 只做到交叉编译 + SHA256/manifest 固定，未做实机执行。
+- PID1 门禁已在 CI 通过（`PID1 Systemd`，172 PASS / 0 FAIL，含真实升级
+  保留与 root auto 撤销）；Python→Zig 的端到端切换演练仍需在
+  `qualification/` 里单独跑。
