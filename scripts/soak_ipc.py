@@ -21,6 +21,24 @@ from pathlib import Path
 FIXED_NOW = 1700000000
 
 
+def proc_stat(pid: int) -> tuple[int, int, int]:
+    """(VmRSS kB, Threads, open fds) for the daemon, or (-1, -1, -1)."""
+    rss = threads = -1
+    try:
+        for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+            if line.startswith('VmRSS:'):
+                rss = int(line.split()[1])
+            elif line.startswith('Threads:'):
+                threads = int(line.split()[1])
+    except FileNotFoundError:
+        return (-1, -1, -1)
+    try:
+        fds = len(list(Path(f'/proc/{pid}/fd').iterdir()))
+    except (FileNotFoundError, PermissionError):
+        fds = -1
+    return (rss, threads, fds)
+
+
 def rss_kb(pid: int) -> int:
     try:
         for line in Path(f'/proc/{pid}/status').read_text().splitlines():
@@ -150,7 +168,8 @@ def main() -> int:
                     'body': {'decisionId': did, 'outcome': 'success'},
                 })
             if i and i % max(args.requests // 10, 1) == 0:
-                samples.append((i, rss_kb(proc.pid)))
+                rss, threads, fds = proc_stat(proc.pid)
+                samples.append((i, rss, threads, fds))
                 if proc.poll() is not None:
                     log.flush()
                     tail = (base / 'daemon.log').read_text(errors='replace')[-3000:]
@@ -161,6 +180,12 @@ def main() -> int:
         rss_end = rss_kb(proc.pid)
         log.flush()
         log.close()
+        def slope(points):
+            if len(points) < 2:
+                return 0.0
+            return round((points[-1][1] - points[0][1]) / max(points[-1][0] - points[0][0], 1), 2)
+
+        quarter = max(len(samples) // 4, 1)
         summary = {
             'requests': args.requests - failures,
             'failures': failures,
@@ -169,6 +194,12 @@ def main() -> int:
             'rss_start_kb': rss_start,
             'rss_end_kb': rss_end,
             'rss_growth_kb': rss_end - rss_start,
+            # Warm-up (first quarter) vs steady state (second half). A leak keeps
+            # a positive steady-state slope; a high-water mark flattens out.
+            'rss_slope_warmup_kb_per_req': slope(samples[:quarter]),
+            'rss_slope_steady_kb_per_req': slope(samples[len(samples) // 2:]),
+            'threads_end': samples[-1][2] if samples else -1,
+            'fds_end': samples[-1][3] if samples else -1,
             'failures_by_method': per_method,
             'samples': samples,
         }
