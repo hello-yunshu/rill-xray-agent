@@ -74,6 +74,10 @@ pub const AuditLog = struct {
     last_seg_bytes: u64 = 0,
     head_size: u64 = 0,
     initialized: bool = false,
+    /// Serializes every access to the in-memory segment/head cache. Workers run
+    /// one request per thread, and a health check (full verify) concurrent with
+    /// an append used to free segment names under the appender.
+    mutex: util.RecursiveMutex = .{},
 
     pub fn init(alloc: Allocator, root: []const u8) !*AuditLog {
         return initSized(alloc, root, SEGMENT_BYTES, TOTAL_BYTES);
@@ -109,6 +113,8 @@ pub const AuditLog = struct {
     }
 
     fn refresh(self: *AuditLog) anyerror!void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         // Phase 1: rebuild the segment list from disk. verify() runs on every
         // health check, so the previous name allocations are released first -
         // otherwise each verification would leak one name per segment.
@@ -244,6 +250,8 @@ pub const AuditLog = struct {
     }
 
     pub fn verifyFull(self: *AuditLog) anyerror!Head {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         try self.refresh();
         // Python verify() accepts an empty chain with no head file.
         if (self.segments.items.len == 0 and !fs.exists(self.head_path))
@@ -254,6 +262,8 @@ pub const AuditLog = struct {
     }
 
     pub fn totalBytes(self: *AuditLog) u64 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         return self.total_size;
     }
 
@@ -265,6 +275,8 @@ pub const AuditLog = struct {
         details: util.Value,
         now: i64,
     ) anyerror!util.Value {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         const st = try self.achainHead();
         var e = util.objAlloc(util.scratch());
         try util.putInt(&e, "schemaVersion", 1);
@@ -303,6 +315,8 @@ pub const AuditLog = struct {
     }
 
     pub fn reserve(self: *AuditLog, event: util.Value) anyerror!util.Value {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         var lock = try fs.FileLock.acquire(self.lock_path);
         defer lock.release();
         const line = try util.canonicalAlloc(util.scratch(), event);
@@ -321,6 +335,8 @@ pub const AuditLog = struct {
     }
 
     pub fn dismissPending(self: *AuditLog, event_hash: ?[]const u8) anyerror!bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         if (!fs.exists(self.intent_path)) return false;
         if (event_hash) |want| {
             var parsed = fs.readJson(self.alloc, self.intent_path) catch return Error.InvalidEvent;
@@ -335,6 +351,8 @@ pub const AuditLog = struct {
     }
 
     pub fn commitEvent(self: *AuditLog, event: util.Value) anyerror!void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         if (!self.initialized) try self.refresh();
         var lock = try fs.FileLock.acquire(self.lock_path);
         defer lock.release();
@@ -430,6 +448,8 @@ pub const AuditLog = struct {
     }
 
     pub fn containsHash(self: *AuditLog, hash: []const u8) !bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         if (util.eql(&self.head, hash)) return true;
         return self.containsFull(hash);
     }
@@ -500,6 +520,8 @@ pub const AuditLog = struct {
     }
 
     pub fn reconcile(self: *AuditLog) anyerror!Head {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         if (!fs.exists(self.intent_path)) return self.verify();
         var parsed = fs.readJson(self.alloc, self.intent_path) catch return Error.InvalidEvent;
         defer parsed.deinit();
@@ -523,6 +545,8 @@ pub const AuditLog = struct {
         details: util.Value,
         now: i64,
     ) anyerror!util.Value {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         const ev = try self.buildEvent(event_type, actor_type, actor_id, details, now);
         _ = try self.reserve(ev);
         try self.commitEvent(ev);

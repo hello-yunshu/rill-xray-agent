@@ -90,6 +90,87 @@ pub const SpinLock = struct {
     }
 };
 
+/// Process-wide mutex for critical sections that are long enough (file I/O,
+/// a full audit-chain scan) that spinning would starve the other workers:
+/// spin briefly, then block in futex_wait until the owner wakes us. This is
+/// the primitive that serializes access to shared mutable state such as an
+/// AuditLog's in-memory segment list.
+pub const Mutex = struct {
+    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+
+    pub fn lock(self: *Mutex) void {
+        var spins: u32 = 0;
+        while (true) {
+            if (self.state.cmpxchgWeak(0, 1, .acquire, .monotonic) == null) return;
+            if (spins < 256) {
+                spins += 1;
+                std.atomic.spinLoopHint();
+                continue;
+            }
+            // Only blocks while the word still reads "locked"; the owner's
+            // unlock() publishes 0 and wakes one waiter (no lost wakeup,
+            // because we re-check the word in the loop above).
+            _ = std.os.linux.futex_4arg(&self.state, .{ .cmd = .WAIT, .private = true }, 1, null);
+            spins = 0;
+        }
+    }
+
+    pub fn unlock(self: *Mutex) void {
+        self.state.store(0, .release);
+        _ = std.os.linux.futex_3arg(&self.state, .{ .cmd = .WAKE, .private = true }, 1);
+    }
+};
+
+threadlocal var cached_tid: u32 = 0;
+
+fn currentTid() u32 {
+    if (cached_tid == 0) cached_tid = @intCast(std.os.linux.gettid());
+    return cached_tid;
+}
+
+/// Reentrant version of `Mutex`. Shared components (the audit log is the first
+/// user) have public entry points that legitimately call each other - verify()
+/// runs refresh() and reconcile(), commitEvent() runs refresh() - so the lock
+/// must not deadlock on its own nesting. Only the owner thread touches
+/// `depth`, and the owner is published atomically.
+pub const RecursiveMutex = struct {
+    state: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    owner: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    depth: u32 = 0,
+
+    pub fn lock(self: *RecursiveMutex) void {
+        const tid = currentTid();
+        if (self.owner.load(.acquire) == tid) {
+            self.depth += 1;
+            return;
+        }
+        var spins: u32 = 0;
+        while (true) {
+            if (self.state.cmpxchgWeak(0, 1, .acquire, .monotonic) == null) break;
+            if (spins < 256) {
+                spins += 1;
+                std.atomic.spinLoopHint();
+                continue;
+            }
+            _ = std.os.linux.futex_4arg(&self.state, .{ .cmd = .WAIT, .private = true }, 1, null);
+            spins = 0;
+        }
+        self.owner.store(tid, .release);
+        self.depth = 1;
+    }
+
+    pub fn unlock(self: *RecursiveMutex) void {
+        if (self.depth > 1) {
+            self.depth -= 1;
+            return;
+        }
+        self.depth = 0;
+        self.owner.store(0, .release);
+        self.state.store(0, .release);
+        _ = std.os.linux.futex_3arg(&self.state, .{ .cmd = .WAKE, .private = true }, 1);
+    }
+};
+
 // ---------------------------------------------------------------- constructors
 
 pub fn newObj() Value {

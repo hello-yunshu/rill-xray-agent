@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -78,11 +79,16 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument('--binary', default='/tmp/dist/bin/rill-xray-agent-runtime')
     ap.add_argument('--requests', type=int, default=100000)
-    ap.add_argument('--concurrency', type=int, default=4)
+    ap.add_argument('--concurrency', type=int, default=1,
+                    help='parallel client connections (default 1: sequential)')
     ap.add_argument('--methods', default='',
                     help='comma separated subset of methods (default: mixed)')
     ap.add_argument('--mutate-every', type=int, default=500,
                     help='every N requests run a register+feedback mutation pair')
+    ap.add_argument('--duration-seconds', type=int, default=0,
+                    help='run until this deadline (0 = just --requests); used for the 12h soak')
+    ap.add_argument('--sample-interval', type=int, default=0,
+                    help='seconds between RSS/fd/thread samples (default: 10 samples over the run)')
     args = ap.parse_args()
 
     base = Path(tempfile.mkdtemp(prefix='rxa-soak-'))
@@ -110,7 +116,7 @@ def main() -> int:
         '--txn-root', str(base / 'txn'),
         '--socket', str(sock_path),
         '--allowed-uid', str(os.getuid()),
-        '--max-concurrency', '16',
+        '--max-concurrency', str(max(16, args.concurrency * 2)),
         '--observation-path', str(base / 'observation.json'),
         '--timeline-dir', str(base / 'timeline'),
         '--topology-path', str(base / 'topology.json'),
@@ -137,7 +143,13 @@ def main() -> int:
         if args.methods:
             wanted = {m.strip() for m in args.methods.split(',') if m.strip()}
             mix = [m for m in METHODS if m[0] in wanted]
-        for i in range(args.requests):
+        lock = threading.Lock()
+        progress = {'done': 0}
+        deadline = time.time() + args.duration_seconds if args.duration_seconds else None
+        step = max(args.requests // 10, 1)
+
+        def one(i: int) -> None:
+            nonlocal failures
             name, body = mix[i % len(mix)]
             env_out = {'schemaVersion': 3, 'requestId': f'r{i}', 'method': name}
             if body is not None:
@@ -145,17 +157,13 @@ def main() -> int:
             try:
                 out = call(sock_path, env_out)
                 if not out.get('ok', False):
+                    with lock:
+                        failures += 1
+                        per_method[name] = per_method.get(name, 0) + 1
+            except Exception:
+                with lock:
                     failures += 1
                     per_method[name] = per_method.get(name, 0) + 1
-            except Exception:
-                failures += 1
-                per_method[name] = per_method.get(name, 0) + 1
-                if proc.poll() is not None:
-                    log.flush()
-                    tail = (base / 'daemon.log').read_text(errors='replace')[-2000:]
-                    print(f'daemon exited after {i} requests (rc={proc.returncode})', file=sys.stderr)
-                    print(tail, file=sys.stderr)
-                    break
             if args.mutate_every and i and i % args.mutate_every == 0:
                 did = f'm{i}'
                 call(sock_path, {
@@ -167,15 +175,53 @@ def main() -> int:
                     'schemaVersion': 3, 'requestId': f'fb{i}', 'method': 'feedback',
                     'body': {'decisionId': did, 'outcome': 'success'},
                 })
-            if i and i % max(args.requests // 10, 1) == 0:
-                rss, threads, fds = proc_stat(proc.pid)
-                samples.append((i, rss, threads, fds))
+
+        def worker(w: int) -> None:
+            i = w
+            while True:
                 if proc.poll() is not None:
-                    log.flush()
-                    tail = (base / 'daemon.log').read_text(errors='replace')[-3000:]
-                    print(f'daemon exited after {i} requests (rc={proc.returncode})', file=sys.stderr)
-                    print(tail, file=sys.stderr)
-                    break
+                    return
+                if deadline is None and i >= args.requests:
+                    return
+                if deadline is not None and time.time() >= deadline:
+                    return
+                one(i)
+                with lock:
+                    progress['done'] += 1
+                i += workers
+
+        workers = max(args.concurrency, 1)
+        threads = [
+            threading.Thread(target=worker, args=(w,), daemon=True)
+            for w in range(workers)
+        ]
+        for t in threads:
+            t.start()
+        next_sample = step
+        next_sample_at = time.time() + (args.sample_interval or 0)
+        while any(t.is_alive() for t in threads):
+            time.sleep(0.02)
+            with lock:
+                processed = progress['done']
+            if args.sample_interval:
+                if time.time() >= next_sample_at:
+                    rss, nthreads, fds = proc_stat(proc.pid)
+                    samples.append((processed, rss, nthreads, fds))
+                    next_sample_at = time.time() + args.sample_interval
+            else:
+                while processed >= next_sample and next_sample <= args.requests:
+                    rss, nthreads, fds = proc_stat(proc.pid)
+                    samples.append((next_sample, rss, nthreads, fds))
+                    next_sample += step
+            if proc.poll() is not None:
+                break
+        for t in threads:
+            t.join()
+        if proc.poll() is not None:
+            log.flush()
+            tail = (base / 'daemon.log').read_text(errors='replace')[-3000:]
+            print(f'daemon exited during the soak (rc={proc.returncode})', file=sys.stderr)
+            print(tail, file=sys.stderr)
         elapsed = time.time() - t0
         rss_end = rss_kb(proc.pid)
         log.flush()
@@ -186,11 +232,13 @@ def main() -> int:
             return round((points[-1][1] - points[0][1]) / max(points[-1][0] - points[0][0], 1), 2)
 
         quarter = max(len(samples) // 4, 1)
+        processed_total = progress['done']
         summary = {
-            'requests': args.requests - failures,
+            'requests': processed_total - failures,
             'failures': failures,
             'seconds': round(elapsed, 2),
-            'rate_per_sec': round(args.requests / elapsed, 1),
+            'rate_per_sec': round(processed_total / elapsed, 1),
+            'duration_seconds': round(elapsed, 1),
             'rss_start_kb': rss_start,
             'rss_end_kb': rss_end,
             'rss_growth_kb': rss_end - rss_start,
