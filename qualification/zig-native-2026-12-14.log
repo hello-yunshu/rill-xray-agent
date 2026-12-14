@@ -100,9 +100,9 @@ $ $T/opt/rill-xray-agent/bin/rill-xray-agent-root-policy --root-dir $T/rp --proj
 [8] bundle / CANONICAL_MANIFEST / PACKAGE_SHA256SUMS 重算
 $ python3 scripts/sync_xray_payload.py
 bundle: integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz
-        -> 7efe19adf1a5f0616c18233eeba3c7e2340777f461dd9f907e2db0730d229456
+        -> 2870b3f5fd8a5333a1a5396d1a89a45919057757e59b8a065f4e8bade2494697
 $ python3 scripts/build_canonical_manifest.py
-wrote .../CANONICAL_MANIFEST.json (files=130, bundle=7efe19adf1a5)
+wrote .../CANONICAL_MANIFEST.json (files=130, bundle=2870b3f5fd8a)
 # 两份 bundle 副本（assets/ 与 repository_files/assets/）字节一致。
 $ python3 scripts/verify_package_sums.py
 package sums passed (393)
@@ -118,7 +118,7 @@ no-downstream-build gate passed (RillML is consumed, never compiled)
 project memory passed (24 records)
 package tree passed (14 required paths; identity clean)
 package sums passed (393)
-canonical payload sync passed: 130 files, bundle 7efe19adf1a5
+canonical payload sync passed: 130 files, bundle 2870b3f5fd8a
 all source/process gates passed; seed=0; real-host gates remain open
 
 $ /tmp/shellcheck/shellcheck-v0.10.0/shellcheck --exclude=SC1091 \

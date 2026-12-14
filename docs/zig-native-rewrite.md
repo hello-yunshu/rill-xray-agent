@@ -14,7 +14,7 @@
 - 启动耗时 Zig **5.19 ms** vs Python **108.70 ms**；空载 RSS Zig **1.77 MB** vs Python **23.1 MB**。
 - 10k 链上连续 health：Python 每次约 **92.54 ms**（每次全量 verify），Zig 首次 **562.54 ms**（一次全量校验后走缓存），之后约 **1.65 ms**。
 - 已交叉编译 x86_64 / aarch64 / armv7(cortex_a7) 的 musl 静态二进制，并生成每目标 `SHA256SUMS` 与 `manifest.json`；**三个目标均在 qemu-user 7.2.0 下实际运行验证**（root-policy、apply、runtime health 与 SIGTERM 退出）。
-- `CANONICAL_MANIFEST.json`（130 files）、确定性 bundle（`7efe19ad…` 同字节两份）与 `PACKAGE_SHA256SUMS` 已按新 payload 重算。
+- `CANONICAL_MANIFEST.json`（130 files）、确定性 bundle（`2870b3f5…` 同字节两份）与 `PACKAGE_SHA256SUMS` 已按新 payload 重算。
 - 未完成/阻断项：Docker PID1 资格验证（环境无 docker/podman 且无 root，见第 8 节）、canonical `qualification/QUALIFICATION_SUBJECT.json` 重建（依赖外部仓库与签名）、`bin/rill-xray-agent` CLI 与 Xray 宿主 manager 仍依赖 python3。详见第 8 节。
 
 ## 2. 交付物
