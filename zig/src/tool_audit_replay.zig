@@ -11,17 +11,17 @@ const util = lib.util;
 const fs = lib.fsutil;
 const audit = lib.audit;
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    const args = try std.process.argsAlloc(alloc);
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 3) {
         std.debug.print("usage: audit-replay ROOT SPEC.jsonl\n", .{});
         return error.BadUsage;
     }
     const root = args[1];
     const spec = args[2];
-    const data = try std.fs.cwd().readFileAlloc(alloc, spec, 64 * 1024 * 1024);
+    const data = try fs.readFileAlloc(alloc, spec, 64 * 1024 * 1024);
     var log = try audit.AuditLog.init(alloc, root);
     var timer = try std.time.Timer.start();
     var count: u64 = 0;

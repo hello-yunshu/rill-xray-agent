@@ -22,8 +22,8 @@ pub const EventJournal = struct {
         return .{ .alloc = alloc, .root = alloc.dupe(u8, root) catch root };
     }
 
-    fn segmentNames(self: *EventJournal) !std.ArrayList([]const u8) {
-        var out = std.ArrayList([]const u8).init(self.alloc);
+    fn segmentNames(self: *EventJournal) !std.array_list.Managed([]const u8) {
+        var out = std.array_list.Managed([]const u8).init(self.alloc);
         const names = fs.listNames(self.alloc, self.root) catch return out;
         for (names) |name| {
             if (!util.startsWith(name, "events-") or !util.endsWith(name, ".jsonl")) continue;
@@ -61,11 +61,11 @@ pub const EventJournal = struct {
     pub fn read(self: *EventJournal, limit: ?usize) ![]util.Value {
         const names = try self.segmentNames();
         if (names.items.len == 0) return &[_]util.Value{};
-        var events = std.ArrayList(util.Value).init(self.alloc);
+        var events = std.array_list.Managed(util.Value).init(self.alloc);
         var max_sequence: i64 = 0;
         var newest: i64 = 0;
         for (names.items) |name| newest = @max(newest, segNum(name));
-        var prev_numbers = std.ArrayList(i64).init(self.alloc);
+        var prev_numbers = std.array_list.Managed(i64).init(self.alloc);
         for (names.items) |name| {
             const p = self.path(name);
             if (fs.isSymlink(p)) return JournalError.SymlinkSegment;
@@ -105,7 +105,7 @@ pub const EventJournal = struct {
                 var oit = v.object.iterator();
                 while (oit.next()) |e| {
                     if (util.eql(e.key_ptr.*, "eventId")) continue;
-                    try base.object.put(e.key_ptr.*, e.value_ptr.*);
+                    try base.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
                 }
                 const hex = util.digestHex(self.alloc, base) catch return JournalError.Corrupt;
                 if (!util.eql(&hex, event_id)) return JournalError.Corrupt;

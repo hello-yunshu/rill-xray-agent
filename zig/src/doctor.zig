@@ -165,7 +165,7 @@ pub const Doctor = struct {
     }
 
     fn evidenceDigest(self: *Doctor) ![64]u8 {
-        var parts = std.ArrayList([]const u8).init(self.alloc);
+        var parts = std.array_list.Managed([]const u8).init(self.alloc);
         if (self.observation) |o| {
             try parts.append(try std.fmt.allocPrint(self.alloc, "observedAt={s}", .{try util.pyStrAlloc(self.alloc, util.get(o, "capturedAtEpochSeconds") orelse .null)}));
             for ([_][]const u8{ "xrayConfig", "nginxConfig", "installConfig" }) |key| {

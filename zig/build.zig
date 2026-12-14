@@ -24,13 +24,14 @@ pub fn build(b: *std.Build) void {
     inline for (BINARIES) |name| {
         const exe = b.addExecutable(.{
             .name = b.fmt("rill-xray-agent-{s}", .{name}),
-            .root_source_file = b.path(b.fmt("src/main_{s}.zig", .{name})),
-            .target = target,
-            .optimize = optimize,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("src/main_{s}.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+            }),
+            .linkage = .static,
         });
         exe.root_module.addOptions("build_options", opts);
-        // Static binaries only: the OpenWrt targets have no shared libc.
-        exe.linkage = .static;
         b.installArtifact(exe);
     }
 
@@ -38,17 +39,22 @@ pub fn build(b: *std.Build) void {
     // baseline binary and the optimized binary share one source of truth).
     const bench = b.addExecutable(.{
         .name = "rill-xray-agent-auditbench",
-        .root_source_file = b.path("src/tool_audit_bench.zig"),
-        .target = target,
-        .optimize = optimize,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tool_audit_bench.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+        .linkage = .static,
     });
     bench.root_module.addOptions("build_options", opts);
-    bench.linkage = .static;
     b.installArtifact(bench);
 
-    const tests = b.addTest(.{        .root_source_file = b.path("src/tests.zig"),
-        .target = target,
-        .optimize = optimize,
+    const tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/tests.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
     });
     tests.root_module.addOptions("build_options", opts);
     const run_tests = b.addRunArtifact(tests);

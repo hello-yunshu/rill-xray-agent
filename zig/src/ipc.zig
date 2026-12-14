@@ -2,9 +2,16 @@
 //! allowlist, bounded acceptance queue and a bounded thread-pool server.
 const std = @import("std");
 const util = @import("util.zig");
+const linux = std.os.linux;
+const fs = @import("fsutil.zig");
 
 pub const Allocator = std.mem.Allocator;
 pub const MAX_FRAME_BYTES: usize = 1048576;
+/// The Python reference bounds every socket with a 5s timeout; a slow or
+/// stalled peer must not pin a worker (or a concurrency slot) forever.
+pub const SOCKET_TIMEOUT_SECONDS: i64 = 5;
+/// How long shutdown waits for in-flight requests before it reports failure.
+pub const DRAIN_TIMEOUT_MS: u64 = 15000;
 
 pub const Creds = struct {
     pid: i32 = -1,
@@ -24,8 +31,8 @@ pub fn peerCredentials(fd: std.posix.socket_t) Creds {
     var len: std.posix.socklen_t = @sizeOf(Ucred);
     // std.posix.getsockopt() leaves optlen undefined in Zig 0.14.1, so call the
     // syscall directly with an explicit length.
-    const rc = std.os.linux.getsockopt(fd, std.posix.SOL.SOCKET, std.posix.SO.PEERCRED, @ptrCast(&cred), &len);
-    if (std.os.linux.E.init(rc) != .SUCCESS) return .{};
+    const rc = std.os.linux.getsockopt(fd, linux.SOL.SOCKET, std.posix.SO.PEERCRED, @ptrCast(&cred), &len);
+    if (std.os.linux.errno(rc) != .SUCCESS) return .{};
     if (len != @sizeOf(Ucred)) return .{};
     return .{ .pid = cred.pid, .uid = cred.uid, .gid = cred.gid, .available = true };
 }
@@ -69,7 +76,7 @@ pub const AccessControl = struct {
 };
 
 pub const BoundedQueue = struct {
-    mutex: std.Thread.Mutex = .{},
+    mutex: util.SpinLock = .{},
     capacity: u64,
     active: u64 = 0,
     rejected: u64 = 0,
@@ -115,6 +122,18 @@ pub const BoundedQueue = struct {
 
 pub const Handler = *const fn (ctx: *anyopaque, fd: std.posix.socket_t, creds: Creds) void;
 
+/// Bound both directions of a connection with SO_RCVTIMEO / SO_SNDTIMEO so a
+/// peer that never finishes a frame (or never reads its response) cannot pin
+/// a worker thread indefinitely.
+fn applySocketTimeouts(fd: std.posix.socket_t) void {
+    const tv = std.posix.timeval{
+        .sec = SOCKET_TIMEOUT_SECONDS,
+        .usec = 0,
+    };
+    _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, std.mem.asBytes(&tv), @sizeOf(@TypeOf(tv)));
+    _ = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.SNDTIMEO, std.mem.asBytes(&tv), @sizeOf(@TypeOf(tv)));
+}
+
 const Server = struct {
     alloc: Allocator,
     queue: *BoundedQueue,
@@ -122,6 +141,10 @@ const Server = struct {
     ctx: *anyopaque,
     listen_fd: std.posix.socket_t = -1,
     path: []const u8,
+    mutex: util.SpinLock = .{},
+    /// Workers currently executing the handler. The Server (and the queue it
+    /// points at) may only be freed once this reaches zero.
+    active: u64 = 0,
 };
 
 const Worker = struct {
@@ -131,9 +154,39 @@ const Worker = struct {
 };
 
 fn workerMain(w: *Worker) void {
+    const server = w.server;
     defer w.server.alloc.destroy(w);
+    defer workerFinished(server);
     defer w.server.queue.release();
     w.server.handler(w.server.ctx, w.fd, w.creds);
+}
+
+fn workerFinished(server: *Server) void {
+    server.mutex.lock();
+    defer server.mutex.unlock();
+    if (server.active > 0) server.active -= 1;
+}
+
+fn workerStarted(server: *Server) void {
+    server.mutex.lock();
+    defer server.mutex.unlock();
+    server.active += 1;
+}
+
+/// Wait for every running worker to finish, so shutdown never frees the
+/// Server / shared service while a handler still references it. Returns false
+/// when the drain deadline expires (the caller keeps the process alive and
+/// tears down without freeing shared state).
+fn drain(server: *Server, timeout_ms: u64) bool {
+    const deadline = util.nowMillis() + @as(i64, @intCast(timeout_ms));
+    while (true) {
+        server.mutex.lock();
+        const active = server.active;
+        server.mutex.unlock();
+        if (active == 0) return true;
+        if (util.nowMillis() >= deadline) return false;
+        util.sleepMillis(2);
+    }
 }
 
 /// Process-wide stop request. A PID1 in a container ignores signals whose
@@ -152,14 +205,9 @@ pub fn serve(alloc: Allocator, path: []const u8, capacity: u64, ctx: *anyopaque,
 
 pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, ctx: *anyopaque, handler: Handler) !void {
     const parent = std.fs.path.dirname(path) orelse ".";
-    try std.fs.cwd().makePath(parent);
-    std.fs.cwd().deleteFile(path) catch {};
-    const addr = try std.net.Address.initUnix(path);
-    const fd = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-    defer std.posix.close(fd);
-    try std.posix.bind(fd, &addr.any, addr.getOsSockLen());
-    std.posix.fchmodat(std.posix.AT.FDCWD, path, 0o660, 0) catch {};
-    try std.posix.listen(fd, 32);
+    fs.mkdirp(parent) catch {};
+    fs.unlink(path);
+    const fd = try unixListen(path);
 
     const server = try alloc.create(Server);
     server.* = .{
@@ -171,8 +219,19 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
         .path = try alloc.dupe(u8, path),
     };
     defer {
-        std.fs.cwd().deleteFile(path) catch {};
-        alloc.destroy(server);
+        // Stop accepting first, then let every in-flight request finish before
+        // the Server (and the shared service it points at) can be freed. A
+        // detached worker must never observe freed memory.
+        _ = linux.shutdown(fd, linux.SHUT.RDWR);
+        const drained = drain(server, DRAIN_TIMEOUT_MS);
+        fs.unlink(path);
+        if (drained) {
+            alloc.destroy(server);
+        } else {
+            // A handler is still running: leak the Server rather than free it
+            // under the worker's feet. The process is exiting anyway.
+            std.debug.print("rill-xray-agent: server drain timed out after {d}ms; exiting without freeing shared state\n", .{DRAIN_TIMEOUT_MS});
+        }
     }
 
     while (!stop_requested.load(.acquire)) {
@@ -180,30 +239,34 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
         const ready = std.posix.poll(&poll_fds, 1000) catch 0;
         if (ready == 0) continue;
         if (poll_fds[0].revents & std.posix.POLL.IN == 0) continue;
-        const conn = std.posix.accept(fd, null, null, std.posix.SOCK.CLOEXEC) catch continue;
+        const conn = acceptOne(fd) catch continue;
         if (stop_requested.load(.acquire)) {
-            std.posix.close(conn);
+            _ = linux.close(conn);
             break;
         }
+        applySocketTimeouts(conn);
         if (!queue.tryAcquire()) {
             const body = "{\"error\":{\"code\":\"serverBusy\",\"message\":\"concurrency limit reached\"},\"ok\":false,\"requestId\":\"unknown\",\"schemaVersion\":3}\n";
-            _ = std.posix.write(conn, body) catch 0;
-            std.posix.close(conn);
+            _ = linux.write(conn, body.ptr, body.len);
+            _ = linux.close(conn);
             continue;
         }
         const creds = peerCredentials(conn);
         const w = alloc.create(Worker) catch {
             queue.release();
-            std.posix.close(conn);
+            _ = linux.close(conn);
             continue;
         };
         w.* = .{ .server = server, .fd = conn, .creds = creds };
+        workerStarted(server);
         // 1MiB worker stacks: request handling keeps a 64KiB read buffer in
         // readFrame and a 64KiB hash buffer in fileSha256, so 512KiB (the old
         // value) overflowed under Debug/ReleaseSafe safety frames.
         const t = std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, workerMain, .{w}) catch {
+            // The worker never started: undo the registration and the slot.
+            workerFinished(server);
             queue.release();
-            std.posix.close(conn);
+            _ = linux.close(conn);
             alloc.destroy(w);
             continue;
         };
@@ -211,18 +274,96 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
     }
 }
 
+fn acceptOne(fd: linux.fd_t) !linux.socket_t {
+    var addr: linux.sockaddr = undefined;
+    var len: linux.socklen_t = @sizeOf(linux.sockaddr);
+    while (true) {
+        const rc = linux.accept4(fd, &addr, &len, linux.SOCK.CLOEXEC);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return @intCast(rc),
+            .INTR => continue,
+            else => return error.AcceptFailed,
+        }
+    }
+}
+
 pub fn requestStop() void {
     stop_requested.store(true, .release);
 }
 
+fn sockaddrUn(path: []const u8) !linux.sockaddr.un {
+    if (path.len >= @sizeOf(@FieldType(linux.sockaddr.un, "path")) - 1) return error.PathTooLong;
+    var addr = linux.sockaddr.un{ .family = linux.AF.UNIX, .path = @splat(0) };
+    @memcpy(addr.path[0..path.len], path);
+    return addr;
+}
+
+fn unixListen(path: []const u8) !linux.fd_t {
+    const fd = try linuxSocket();
+    errdefer _ = linux.close(fd);
+    var addr = try sockaddrUn(path);
+    const len: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + path.len + 1);
+    if (linux.errno(linux.bind(fd, @ptrCast(&addr), len)) != .SUCCESS) return error.BindFailed;
+    _ = linux.fchmodat(linux.AT.FDCWD, (try pathZ(path)), 0o660);
+    if (linux.errno(linux.listen(fd, 32)) != .SUCCESS) return error.ListenFailed;
+    return fd;
+}
+
+pub fn connectUnix(path: []const u8) !linux.fd_t {
+    const fd = try linuxSocket();
+    errdefer _ = linux.close(fd);
+    var addr = try sockaddrUn(path);
+    const len: linux.socklen_t = @intCast(@offsetOf(linux.sockaddr.un, "path") + path.len + 1);
+    if (linux.errno(linux.connect(fd, @ptrCast(&addr), len)) != .SUCCESS) return error.ConnectFailed;
+    return fd;
+}
+
+fn linuxSocket() !linux.fd_t {
+    const rc = linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0);
+    switch (linux.errno(rc)) {
+        .SUCCESS => return @intCast(rc),
+        else => return error.SocketFailed,
+    }
+}
+
+fn pathZ(path: []const u8) ![*:0]const u8 {
+    // Static scratch is unsafe for concurrent use, so allocate one byte buffer
+    // per call from the page allocator and hand back the pointer.
+    const buf = try std.heap.page_allocator.allocSentinel(u8, path.len, 0);
+    @memcpy(buf[0..path.len], path);
+    return buf.ptr;
+}
+
+fn readSome(fd: linux.fd_t, buf: []u8) !usize {
+    while (true) {
+        const rc = linux.read(fd, buf.ptr, buf.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return rc,
+            .INTR => continue,
+            else => return error.Io,
+        }
+    }
+}
+
+fn writeSome(fd: linux.fd_t, bytes: []const u8) !usize {
+    while (true) {
+        const rc = linux.write(fd, bytes.ptr, bytes.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return rc,
+            .INTR => continue,
+            else => return error.Io,
+        }
+    }
+}
+
 /// Read one newline-terminated frame (bounded by MAX_FRAME_BYTES).
 pub fn readFrame(alloc: Allocator, fd: std.posix.socket_t) ![]u8 {
-    var out = std.ArrayList(u8).init(alloc);
+    var out = std.array_list.Managed(u8).init(alloc);
     var buf: [65536]u8 = undefined;
     while (true) {
         if (std.mem.indexOfScalar(u8, out.items, '\n') != null) break;
         if (out.items.len > MAX_FRAME_BYTES) return error.TooLarge;
-        const n = std.posix.read(fd, &buf) catch return error.Io;
+        const n = readSome(fd, &buf) catch return error.Io;
         if (n == 0) break;
         try out.appendSlice(buf[0..n]);
     }
@@ -234,8 +375,67 @@ pub fn readFrame(alloc: Allocator, fd: std.posix.socket_t) ![]u8 {
 pub fn writeFrame(fd: std.posix.socket_t, bytes: []const u8) void {
     var off: usize = 0;
     while (off < bytes.len) {
-        const n = std.posix.write(fd, bytes[off..]) catch return;
+        const n = writeSome(fd, bytes[off..]) catch return;
         if (n == 0) return;
         off += n;
     }
+}
+
+test "peer authorization is fail-closed on missing credentials and on an empty list" {
+    const empty = [_]u32{};
+    const acl = AccessControl.init(@constCast(&empty));
+    // No SO_PEERCRED answer -> deny (never "unknown means allowed").
+    try std.testing.expect(!acl.authorize(.{ .pid = 0, .uid = 0, .gid = 0, .available = false }));
+    try std.testing.expect(!acl.authorize(.{ .pid = 1, .uid = 0, .gid = 0, .available = true }));
+    try std.testing.expect(!acl.writePermitted(null));
+    // An allowlist grants exactly its members.
+    const list = [_]u32{ 1000, 0 };
+    const acl2 = AccessControl.init(@constCast(&list));
+    try std.testing.expect(acl2.authorize(.{ .pid = 1, .uid = 1000, .gid = 0, .available = true }));
+    try std.testing.expect(!acl2.authorize(.{ .pid = 1, .uid = 1001, .gid = 0, .available = true }));
+    try std.testing.expect(!acl2.authorize(.{ .pid = 1, .uid = 1001, .gid = 0, .available = false }));
+}
+
+const DrainCtx = struct {
+    served: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+};
+
+fn drainHandler(ctx: *anyopaque, fd: std.posix.socket_t, creds: Creds) void {
+    _ = creds;
+    const c: *DrainCtx = @ptrCast(@alignCast(ctx));
+    defer _ = linux.close(fd);
+    _ = c.served.fetchAdd(1, .monotonic);
+    var buf: [64]u8 = undefined;
+    // A stalled peer never sends its frame: the socket timeout must fire and
+    // the worker must still exit so shutdown can drain.
+    _ = readSome(fd, &buf) catch return;
+}
+
+test "shutdown drains in-flight workers instead of freeing the server under them" {
+    var tmp = util.TestTmp.init("ipc") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const path = try std.fmt.allocPrint(std.testing.allocator, "{s}/rt.sock", .{tmp.pathBuf()});
+    defer std.testing.allocator.free(path);
+    const queue = try std.testing.allocator.create(BoundedQueue);
+    defer std.testing.allocator.destroy(queue);
+    queue.* = BoundedQueue.init(4);
+    var ctx = DrainCtx{};
+    const t = try std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, serve, .{ std.heap.smp_allocator, path, @as(u64, 4), @as(*anyopaque, &ctx), @as(Handler, drainHandler) });
+    var waited: usize = 0;
+    while (!fs.exists(path) and waited < 2000) : (waited += 10) util.sleepMillis(10);
+    try std.testing.expect(fs.exists(path));
+    // Connect and stay silent: the handler blocks in readSome until the
+    // SO_RCVTIMEO fires.
+    const fd = try connectUnix(path);
+    util.sleepMillis(100);
+    const started = util.nowMillis();
+    requestStop();
+    t.join();
+    const elapsed = util.nowMillis() - started;
+    _ = linux.close(fd);
+    // The drain waited for the stalled worker, then returned.
+    try std.testing.expect(ctx.served.load(.monotonic) == 1);
+    try std.testing.expect(elapsed < 12000);
+    try std.testing.expect(!fs.exists(path));
+    stop_requested.store(false, .release);
 }

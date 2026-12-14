@@ -1,19 +1,82 @@
-//! Fail-closed filesystem helpers: fsync'd atomic writes, symlink rejection,
-//! flock-based single-writer locks and JSON read/write with the exact byte
-//! layout of the Python reference (canonical JSON + trailing newline).
+//! Fail-closed filesystem layer for the native runtime.
+//!
+//! Zig 0.17 removed the synchronous `std.fs.File` / `std.fs.Dir` API in favour
+//! of the Io interface. This runtime is a synchronous Linux daemon, so instead
+//! of threading an Io instance through every call it uses the raw Linux
+//! syscalls (`std.os.linux`) directly. That keeps the security properties the
+//! port needs:
+//!
+//!   * O_NOFOLLOW on every open of a security-relevant path (no lstat/open
+//!     race: the kernel makes the symlink decision atomically with the open),
+//!   * the opened descriptor is type-checked (regular file / directory) before
+//!     it is used,
+//!   * "absent" and "cannot inspect" are distinct errors, so an unreadable
+//!     directory is never mistaken for an empty one,
+//!   * writes are temp+fsync+rename+dir-fsync and fsync failures propagate.
 const std = @import("std");
 const util = @import("util.zig");
 
 pub const Allocator = std.mem.Allocator;
+const linux = std.os.linux;
+const AT = linux.AT;
+
+/// statx masks. The packed field access on `linux.STATX` is not usable in
+/// 0.17, so the "basic stats" mask (STATX_BASIC_STATS) is bit-cast directly.
+const STATX_BASIC: linux.STATX = @bitCast(@as(u32, 0x7ff));
+const STATX_TYPE_ONLY: linux.STATX = @bitCast(@as(u32, 0x1));
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
+const LOCK_UN: i32 = 8;
+
 pub const FsError = error{
     UnsafePath,
     SymlinkRejected,
     NotRegular,
+    FileNotFound,
+    AccessDenied,
+    NotDir,
+    SymLinkLoop,
+    PathAlreadyExists,
     Io,
 };
 
+fn errnoToFs(e: linux.E) FsError {
+    return switch (e) {
+        .ACCES, .PERM => FsError.AccessDenied,
+        .NOENT => FsError.FileNotFound,
+        .NOTDIR => FsError.NotDir,
+        .LOOP => FsError.SymLinkLoop,
+        .EXIST => FsError.PathAlreadyExists,
+        .ISDIR => FsError.NotRegular,
+        .NAMETOOLONG => FsError.Io,
+        else => FsError.Io,
+    };
+}
+
+const max_path = 4096;
+
+fn pathZ(path: []const u8, buf: *[max_path]u8) FsError![*:0]const u8 {
+    if (path.len + 1 > buf.len) return FsError.Io;
+    @memcpy(buf[0..path.len], path);
+    buf[path.len] = 0;
+    return @ptrCast(buf);
+}
+
 pub fn mkdirp(path: []const u8) !void {
-    try std.fs.cwd().makePath(path);
+    if (path.len == 0) return;
+    var i: usize = 1;
+    while (i <= path.len) : (i += 1) {
+        if (i != path.len and path[i] != '/') continue;
+        const partial = path[0..i];
+        var buf: [max_path]u8 = undefined;
+        const z = try pathZ(partial, &buf);
+        const rc = linux.mkdirat(AT.FDCWD, z, 0o755);
+        switch (linux.errno(rc)) {
+            .SUCCESS, .EXIST => {},
+            .NOENT => {}, // parent handled by the next iteration
+            else => |e| return errnoToFs(e),
+        }
+    }
 }
 
 pub fn dirname(path: []const u8) []const u8 {
@@ -24,30 +87,7 @@ pub fn join(alloc: Allocator, parts: []const []const u8) ![]u8 {
     return std.fs.path.join(alloc, parts);
 }
 
-pub fn exists(path: []const u8) bool {
-    _ = std.fs.cwd().access(path, .{}) catch return false;
-    return true;
-}
-
-pub fn isSymlink(path: []const u8) bool {
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, std.posix.AT.SYMLINK_NOFOLLOW) catch return false;
-    return std.posix.S.ISLNK(st.mode);
-}
-
-pub fn isRegularNoFollow(path: []const u8) bool {
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, std.posix.AT.SYMLINK_NOFOLLOW) catch return false;
-    return std.posix.S.ISREG(st.mode);
-}
-
-pub fn isDirNoFollow(path: []const u8) bool {
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, std.posix.AT.SYMLINK_NOFOLLOW) catch return false;
-    return std.posix.S.ISDIR(st.mode);
-}
-
-pub fn isFileNoFollow(path: []const u8) bool {
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, std.posix.AT.SYMLINK_NOFOLLOW) catch return false;
-    return std.posix.S.ISREG(st.mode);
-}
+// ------------------------------------------------------------------ stat
 
 pub const Stat = struct {
     size: u64,
@@ -56,63 +96,312 @@ pub const Stat = struct {
     nlink: u64,
 };
 
+fn statx(path: []const u8, flags: u32) FsError!linux.Statx {
+    var buf: [max_path]u8 = undefined;
+    const z = try pathZ(path, &buf);
+    var st: linux.Statx = std.mem.zeroes(linux.Statx);
+    const rc = linux.statx(AT.FDCWD, z, flags, STATX_BASIC, &st);
+    switch (linux.errno(rc)) {
+        .SUCCESS => return st,
+        else => |e| return errnoToFs(e),
+    }
+}
+
+pub const STATX_NOFOLLOW: u32 = AT.SYMLINK_NOFOLLOW;
+
 pub fn statNoFollow(path: []const u8) !Stat {
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, std.posix.AT.SYMLINK_NOFOLLOW) catch return FsError.Io;
-    return .{
-        .size = @intCast(st.size),
-        .mode = st.mode,
-        .uid = st.uid,
-        .nlink = @intCast(st.nlink),
+    const st = try statx(path, STATX_NOFOLLOW);
+    return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink };
+}
+
+/// Stat that distinguishes "absent" (null) from "cannot inspect" (error).
+/// A permission denial, I/O error or unsafe path is never reported as missing:
+/// a missing secure file and an unreadable secure file are different security
+/// states.
+pub fn statTry(path: []const u8) !?Stat {
+    const st = statx(path, STATX_NOFOLLOW) catch |err| switch (err) {
+        FsError.FileNotFound => return null,
+        else => return err,
     };
+    return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink };
+}
+
+pub fn existsStrict(path: []const u8) !bool {
+    return (try statTry(path)) != null;
+}
+
+// ------------------------------------------------------------------- open
+
+pub const Fd = struct {
+    fd: linux.fd_t,
+
+    pub fn close(self: Fd) void {
+        _ = linux.close(self.fd);
+    }
+
+    pub fn read(self: Fd, buf: []u8) FsError!usize {
+        const rc = linux.read(self.fd, buf.ptr, buf.len);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return rc,
+            else => |e| return errnoToFs(e),
+        }
+    }
+
+    pub fn readAll(self: Fd, buf: []u8) FsError!usize {
+        var off: usize = 0;
+        while (off < buf.len) {
+            const n = try self.read(buf[off..]);
+            if (n == 0) break;
+            off += n;
+        }
+        return off;
+    }
+
+    pub fn writeAll(self: Fd, bytes: []const u8) FsError!void {
+        var off: usize = 0;
+        while (off < bytes.len) {
+            const rc = linux.write(self.fd, bytes.ptr + off, bytes.len - off);
+            switch (linux.errno(rc)) {
+                .SUCCESS => |e| {
+                    _ = e;
+                    if (rc == 0) return FsError.Io;
+                    off += rc;
+                },
+                .INTR => continue,
+                else => |e| return errnoToFs(e),
+            }
+        }
+    }
+
+    pub fn seekTo(self: Fd, offset: u64) FsError!void {
+        const rc = linux.lseek(self.fd, @intCast(offset), 0);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return,
+            else => |e| return errnoToFs(e),
+        }
+    }
+
+    pub fn size(self: Fd) FsError!u64 {
+        var st: linux.Statx = std.mem.zeroes(linux.Statx);
+        const rc = linux.statx(self.fd, "", AT.EMPTY_PATH, STATX_BASIC, &st);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return st.size,
+            else => |e| return errnoToFs(e),
+        }
+    }
+
+    pub fn sync(self: Fd) FsError!void {
+        const rc = linux.fsync(self.fd);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return,
+            else => |e| return errnoToFs(e),
+        }
+    }
+
+    pub fn setMode(self: Fd, mode: u32) void {
+        _ = linux.fchmod(self.fd, mode);
+    }
+
+    pub fn readToEndAlloc(self: Fd, alloc: Allocator, max: usize) ![]u8 {
+        var out = std.array_list.Managed(u8).init(alloc);
+        var buf: [64 * 1024]u8 = undefined;
+        while (true) {
+            const n = try self.read(&buf);
+            if (n == 0) break;
+            if (out.items.len + n > max) return FsError.Io;
+            try out.appendSlice(buf[0..n]);
+        }
+        return out.toOwnedSlice();
+    }
+};
+
+fn openAt(path: []const u8, flags: linux.O, mode: u32) FsError!Fd {
+    var buf: [max_path]u8 = undefined;
+    const z = try pathZ(path, &buf);
+    const rc = linux.openat(AT.FDCWD, z, flags, mode);
+    switch (linux.errno(rc)) {
+        .SUCCESS => return .{ .fd = @intCast(rc) },
+        else => |e| return errnoToFs(e),
+    }
+}
+
+/// Open an existing regular file read-only with O_NOFOLLOW: the symlink
+/// decision and the open are one kernel operation (no TOCTOU window).
+pub fn openReadNoFollow(path: []const u8) FsError!Fd {
+    const f = try openAt(path, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+    var st: linux.Statx = std.mem.zeroes(linux.Statx);
+    const rc = linux.statx(f.fd, "", AT.EMPTY_PATH, STATX_TYPE_ONLY, &st);
+    if (linux.errno(rc) != .SUCCESS) {
+        f.close();
+        return FsError.Io;
+    }
+    if (!linux.S.ISREG(st.mode)) {
+        f.close();
+        return FsError.NotRegular;
+    }
+    return f;
+}
+
+/// Open for append (create if absent) with O_NOFOLLOW.
+pub fn openAppendNoFollow(path: []const u8, mode: u32) FsError!Fd {
+    const f = try openAt(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true, .NOFOLLOW = true, .CLOEXEC = true }, mode);
+    var st: linux.Statx = std.mem.zeroes(linux.Statx);
+    const rc = linux.statx(f.fd, "", AT.EMPTY_PATH, STATX_TYPE_ONLY, &st);
+    if (linux.errno(rc) != .SUCCESS) {
+        f.close();
+        return FsError.Io;
+    }
+    if (!linux.S.ISREG(st.mode)) {
+        f.close();
+        return FsError.NotRegular;
+    }
+    return f;
+}
+
+/// Create or open an existing regular file for writing, never following a
+/// symlink at the final component.
+pub fn createNoFollow(path: []const u8, mode: u32, truncate: bool) FsError!Fd {
+    return openAt(path, .{
+        .ACCMODE = .RDWR,
+        .CREAT = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+        .TRUNC = truncate,
+    }, mode);
+}
+
+// --------------------------------------------------------------- metadata
+
+pub fn isSymlink(path: []const u8) bool {
+    const st = statx(path, STATX_NOFOLLOW) catch return false;
+    return linux.S.ISLNK(st.mode);
+}
+
+pub fn isRegularNoFollow(path: []const u8) bool {
+    const st = statx(path, STATX_NOFOLLOW) catch return false;
+    return linux.S.ISREG(st.mode);
+}
+
+pub fn isDirNoFollow(path: []const u8) bool {
+    const st = statx(path, STATX_NOFOLLOW) catch return false;
+    return linux.S.ISDIR(st.mode);
+}
+
+pub fn isFileNoFollow(path: []const u8) bool {
+    return isRegularNoFollow(path);
+}
+
+pub fn exists(path: []const u8) bool {
+    return (statTry(path) catch return false) != null;
+}
+
+pub fn fileSize(path: []const u8) !u64 {
+    const st = try statNoFollow(path);
+    return st.size;
 }
 
 pub fn fsyncDir(path: []const u8) !void {
-    // openDir() may use O_PATH on Linux, where fsync returns EBADF; open a
-    // real read-only directory descriptor instead.
-    const fd = std.posix.open(path, .{ .DIRECTORY = true, .CLOEXEC = true }, 0) catch return FsError.Io;
-    defer std.posix.close(fd);
-    std.posix.fsync(fd) catch return FsError.Io;
+    const f = try openAt(path, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+    defer f.close();
+    try f.sync();
 }
 
 pub fn fsyncFile(path: []const u8) !void {
-    var f = std.fs.cwd().openFile(path, .{ .mode = .read_only }) catch return FsError.Io;
+    const f = try openAt(path, .{ .ACCMODE = .RDONLY, .NOFOLLOW = true, .CLOEXEC = true }, 0);
     defer f.close();
-    std.posix.fsync(f.handle) catch return FsError.Io;
-}
-
-pub fn readFileAlloc(alloc: Allocator, path: []const u8, max: usize) ![]u8 {
-    var f = std.fs.cwd().openFile(path, .{ .mode = .read_only }) catch return FsError.Io;
-    defer f.close();
-    return f.readToEndAlloc(alloc, max) catch return FsError.Io;
+    try f.sync();
 }
 
 pub fn unlink(path: []const u8) void {
-    std.fs.cwd().deleteFile(path) catch {};
+    var buf: [max_path]u8 = undefined;
+    const z = pathZ(path, &buf) catch return;
+    _ = linux.unlinkat(AT.FDCWD, z, 0);
+}
+
+pub fn unlinkStrict(path: []const u8) !void {
+    var buf: [max_path]u8 = undefined;
+    const z = try pathZ(path, &buf);
+    switch (linux.errno(linux.unlinkat(AT.FDCWD, z, 0))) {
+        .SUCCESS, .NOENT => {},
+        else => |e| return errnoToFs(e),
+    }
 }
 
 pub fn rename(old: []const u8, new: []const u8) !void {
-    std.fs.cwd().rename(old, new) catch return FsError.Io;
+    var obuf: [max_path]u8 = undefined;
+    var nbuf: [max_path]u8 = undefined;
+    const oz = try pathZ(old, &obuf);
+    const nz = try pathZ(new, &nbuf);
+    switch (linux.errno(linux.renameat(AT.FDCWD, oz, AT.FDCWD, nz))) {
+        .SUCCESS => return,
+        else => |e| return errnoToFs(e),
+    }
 }
 
 pub fn chmod(path: []const u8, mode: u32) void {
-    const st = std.posix.fstatat(std.posix.AT.FDCWD, path, std.posix.AT.SYMLINK_NOFOLLOW) catch return;
-    _ = st;
-    std.posix.fchmodat(std.posix.AT.FDCWD, path, @intCast(mode), 0) catch {};
+    var buf: [max_path]u8 = undefined;
+    const z = pathZ(path, &buf) catch return;
+    _ = linux.fchmodat(AT.FDCWD, z, mode);
+}
+
+// ---------------------------------------------------------------- content
+
+pub fn readFileAlloc(alloc: Allocator, path: []const u8, max: usize) ![]u8 {
+    const f = try openReadNoFollow(path);
+    defer f.close();
+    return f.readToEndAlloc(alloc, max);
+}
+
+pub fn readFileAllocStrict(alloc: Allocator, path: []const u8, max: usize) ![]u8 {
+    return readFileAlloc(alloc, path, max);
+}
+
+/// Read the last `window` bytes of a regular file (audit tail probing).
+pub fn readTailAlloc(alloc: Allocator, path: []const u8, window: u64) ![]u8 {
+    const f = try openReadNoFollow(path);
+    defer f.close();
+    const size = try f.size();
+    const want: u64 = @min(size, window);
+    try f.seekTo(size - want);
+    const buf = try alloc.alloc(u8, @intCast(want));
+    errdefer alloc.free(buf);
+    const n = try f.readAll(buf);
+    return buf[0..n];
+}
+
+pub fn fileSha256(path: []const u8) ![64]u8 {
+    return fileSha256NoFollow(path);
+}
+
+/// Hash a regular file opened with O_NOFOLLOW, so the digest belongs to the
+/// file that was type-checked (no symlink swap in between).
+pub fn fileSha256NoFollow(path: []const u8) ![64]u8 {
+    const f = try openReadNoFollow(path);
+    defer f.close();
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    var buf: [64 * 1024]u8 = undefined;
+    while (true) {
+        const n = try f.read(&buf);
+        if (n == 0) break;
+        h.update(buf[0..n]);
+    }
+    var out: [32]u8 = undefined;
+    h.final(&out);
+    return std.fmt.bytesToHex(out, .lower);
 }
 
 /// Write `data` at `path` atomically: temp file in the same directory,
 /// fsync the file, rename over the target, fsync the directory.
-/// A symlink at the target is rejected before anything is written.
 pub fn writeAtomic(path: []const u8, data: []const u8, mode: u32) !void {
     if (isSymlink(path)) return FsError.UnsafePath;
     const parent = dirname(path);
     try mkdirp(parent);
     var rand: [12]u8 = undefined;
-    std.crypto.random.bytes(&rand);
+    util.randomBytes(&rand);
     const token = std.fmt.bytesToHex(rand, .lower);
     const tmp = try std.fmt.allocPrint(std.heap.page_allocator, "{s}/.{s}.tmp.{s}", .{ parent, std.fs.path.basename(path), token });
     defer std.heap.page_allocator.free(tmp);
-    var f = std.fs.cwd().createFile(tmp, .{ .exclusive = true, .mode = mode }) catch return FsError.Io;
+    const f = openAt(tmp, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true }, mode) catch return FsError.Io;
     var closed = false;
     defer if (!closed) f.close();
     f.writeAll(data) catch {
@@ -121,7 +410,7 @@ pub fn writeAtomic(path: []const u8, data: []const u8, mode: u32) !void {
         unlink(tmp);
         return FsError.Io;
     };
-    std.posix.fsync(f.handle) catch {
+    f.sync() catch {
         f.close();
         closed = true;
         unlink(tmp);
@@ -130,7 +419,7 @@ pub fn writeAtomic(path: []const u8, data: []const u8, mode: u32) !void {
     f.close();
     closed = true;
     chmod(tmp, mode);
-    std.fs.cwd().rename(tmp, path) catch {
+    rename(tmp, path) catch {
         unlink(tmp);
         return FsError.Io;
     };
@@ -146,36 +435,17 @@ pub fn writeJson(alloc: Allocator, path: []const u8, v: util.Value, mode: u32) !
 }
 
 pub fn readJson(alloc: Allocator, path: []const u8) !util.Parsed {
-    if (isSymlink(path)) return FsError.UnsafePath;
-    if (!isRegularNoFollow(path)) return FsError.NotRegular;
-    const data = try readFileAlloc(alloc, path, 64 * 1024 * 1024);
+    const data = readFileAllocStrict(alloc, path, 64 * 1024 * 1024) catch |err| switch (err) {
+        FsError.SymLinkLoop => return FsError.UnsafePath,
+        else => return err,
+    };
     return util.parse(alloc, data) catch return util.Error.InvalidJson;
 }
 
-pub fn fileSha256(path: []const u8) ![64]u8 {
-    var f = std.fs.cwd().openFile(path, .{ .mode = .read_only }) catch return FsError.Io;
-    defer f.close();
-    var h = std.crypto.hash.sha2.Sha256.init(.{});
-    var buf: [64 * 1024]u8 = undefined;
-    while (true) {
-        const n = f.read(&buf) catch return FsError.Io;
-        if (n == 0) break;
-        h.update(buf[0..n]);
-    }
-    var out: [32]u8 = undefined;
-    h.final(&out);
-    return std.fmt.bytesToHex(out, .lower);
-}
-
-pub fn listNames(alloc: Allocator, path: []const u8) ![][:0]u8 {
-    var out = std.ArrayList([:0]u8).init(alloc);
-    var dir = std.fs.cwd().openDir(path, .{ .iterate = true }) catch return out.toOwnedSlice();
-    defer dir.close();
-    var it = dir.iterate();
-    while (it.next() catch null) |entry| {
-        try out.append(try alloc.dupeZ(u8, entry.name));
-    }
-    return out.toOwnedSlice();
+/// Same contract as `readJson`, kept for call sites that must make the strict
+/// intent explicit: every filesystem failure reaches the caller.
+pub fn readJsonStrict(alloc: Allocator, path: []const u8) !util.Parsed {
+    return readJson(alloc, path);
 }
 
 pub fn copyFile(src: []const u8, dst: []const u8, mode: u32) !void {
@@ -184,46 +454,136 @@ pub fn copyFile(src: []const u8, dst: []const u8, mode: u32) !void {
     try writeAtomic(dst, data, mode);
 }
 
+// ------------------------------------------------------------- directory
+
+pub const Dir = struct {
+    fd: linux.fd_t,
+
+    pub fn close(self: Dir) void {
+        _ = linux.close(self.fd);
+    }
+
+    /// Iterate entry names. Unreadable directories return an error rather than
+    /// an empty listing.
+    pub fn listNames(self: Dir, alloc: Allocator) ![][]u8 {
+        var out = std.array_list.Managed([]u8).init(alloc);
+        var buf: [16 * 1024]u8 align(8) = undefined;
+        while (true) {
+            const rc = linux.getdents64(self.fd, &buf, buf.len);
+            const n = switch (linux.errno(rc)) {
+                .SUCCESS => rc,
+                .INTR => continue,
+                else => |e| return errnoToFs(e),
+            };
+            if (n == 0) break;
+            var off: usize = 0;
+            while (off < n) {
+                const rec: *align(1) linux.dirent64 = @ptrCast(@alignCast(&buf[off]));
+                const rec_len = rec.reclen;
+                if (rec_len == 0 or off + rec_len > n) return FsError.Io;
+                const name_off = @offsetOf(linux.dirent64, "name");
+                const name_ptr: [*]u8 = @ptrCast(&buf[off + name_off]);
+                var len: usize = 0;
+                while (len < rec_len - name_off and name_ptr[len] != 0) len += 1;
+                const name = name_ptr[0..len];
+                if (!(name.len == 1 and name[0] == '.') and !(name.len == 2 and name[0] == '.' and name[1] == '.')) {
+                    try out.append(try alloc.dupe(u8, name));
+                }
+                off += rec_len;
+            }
+        }
+        return out.toOwnedSlice();
+    }
+};
+
+pub fn openDirNoFollow(path: []const u8) !Dir {
+    const f = try openAt(path, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true }, 0);
+    return .{ .fd = f.fd };
+}
+
+/// Legacy lenient listing: a missing/unreadable directory reads as empty.
+pub fn listNames(alloc: Allocator, path: []const u8) ![][]u8 {
+    const dir = openDirNoFollow(path) catch return &[_][]u8{};
+    defer dir.close();
+    return dir.listNames(alloc) catch &[_][]u8{};
+}
+
+/// Directory listing that refuses to report an unreadable directory as empty.
+pub fn listNamesStrict(alloc: Allocator, path: []const u8) ![][]u8 {
+    const dir = try openDirNoFollow(path);
+    defer dir.close();
+    return dir.listNames(alloc);
+}
+
+/// Recursively delete a directory (test cleanup only). Bounded depth and no
+/// recursion into a path we could not stat.
+pub fn removeTree(path: []const u8) !void {
+    try removeTreeDepth(path, 0);
+}
+
+fn removeTreeDepth(path: []const u8, depth: usize) !void {
+    if (depth > 32) return FsError.Io;
+    const dir = openDirNoFollow(path) catch |err| switch (err) {
+        FsError.FileNotFound, FsError.NotDir => return,
+        else => return err,
+    };
+    const names = dir.listNames(std.heap.smp_allocator) catch |err| {
+        dir.close();
+        return err;
+    };
+    dir.close();
+    for (names) |name| {
+        const child = std.fmt.allocPrint(std.heap.smp_allocator, "{s}/{s}", .{ path, name }) catch continue;
+        defer std.heap.smp_allocator.free(child);
+        const maybe_st = statTry(child) catch null;
+        if (maybe_st) |st| {
+            if (linux.S.ISDIR(st.mode)) {
+                try removeTreeDepth(child, depth + 1);
+            } else {
+                unlink(child);
+            }
+        }
+        std.heap.smp_allocator.free(name);
+    }
+    std.heap.smp_allocator.free(names);
+    var buf: [max_path]u8 = undefined;
+    const z = pathZ(path, &buf) catch return;
+    _ = linux.unlinkat(AT.FDCWD, z, AT.REMOVEDIR);
+}
+
+// ------------------------------------------------------------------ lock
+
 /// Exclusive advisory lock (flock LOCK_EX), matching Python's FileLock.
 pub const FileLock = struct {
-    file: std.fs.File,
+    fd: linux.fd_t,
 
     pub fn acquire(path: []const u8) !FileLock {
         try mkdirp(dirname(path));
-        const f = std.fs.cwd().createFile(path, .{
-            .read = true,
-            .truncate = false,
-            .mode = 0o600,
-        }) catch return FsError.Io;
-        std.posix.flock(f.handle, std.posix.LOCK.EX) catch {
-            f.close();
-            return FsError.Io;
-        };
-        return .{ .file = f };
+        const f = try createNoFollow(path, 0o600, false);
+        switch (linux.errno(linux.flock(f.fd, LOCK_EX))) {
+            .SUCCESS => return .{ .fd = f.fd },
+            else => {
+                f.close();
+                return FsError.Io;
+            },
+        }
     }
 
     /// Non-blocking exclusive lock; returns null when another process holds it.
     pub fn tryAcquire(path: []const u8) !?FileLock {
         try mkdirp(dirname(path));
-        const f = std.fs.cwd().createFile(path, .{
-            .read = true,
-            .truncate = false,
-            .mode = 0o600,
-        }) catch return FsError.Io;
-        std.posix.flock(f.handle, std.posix.LOCK.EX | std.posix.LOCK.NB) catch {
-            f.close();
-            return null;
-        };
-        return FileLock{ .file = f };
+        const f = try createNoFollow(path, 0o600, false);
+        switch (linux.errno(linux.flock(f.fd, LOCK_EX | LOCK_NB))) {
+            .SUCCESS => return .{ .fd = f.fd },
+            else => {
+                f.close();
+                return null;
+            },
+        }
     }
 
     pub fn release(self: *FileLock) void {
-        std.posix.flock(self.file.handle, std.posix.LOCK.UN) catch {};
-        self.file.close();
+        _ = linux.flock(self.fd, LOCK_UN);
+        _ = linux.close(self.fd);
     }
 };
-
-pub fn fileSize(path: []const u8) !u64 {
-    const st = try statNoFollow(path);
-    return st.size;
-}

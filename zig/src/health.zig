@@ -21,12 +21,13 @@ const TxScan = struct {
     states: std.json.ObjectMap,
 
     fn init(alloc: Allocator) TxScan {
-        return .{ .states = std.json.ObjectMap.init(alloc) };
+        _ = alloc;
+        return .{ .states = .{} };
     }
 
     fn bump(self: *TxScan, name: []const u8) !void {
         const cur = if (self.states.get(name)) |v| (util.parseI64(v) orelse 0) else 0;
-        try self.states.put(name, .{ .integer = cur + 1 });
+        try self.states.put(util.scratch(), name, .{ .integer = cur + 1 });
     }
 
     fn value(self: *TxScan, alloc: Allocator) !util.Value {
@@ -36,7 +37,7 @@ const TxScan = struct {
         try util.putInt(&o, "unsafe", self.unsafe);
         var states = util.objAlloc(alloc);
         var it = self.states.iterator();
-        while (it.next()) |e| try states.object.put(e.key_ptr.*, e.value_ptr.*);
+        while (it.next()) |e| try states.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
         try util.put(&o, "states", states);
         return o;
     }
@@ -53,7 +54,7 @@ fn bundleIntegrity(alloc: Allocator, w: []const u8) ?[]const u8 {
     var it = data.object.iterator();
     while (it.next()) |e| {
         if (util.eql(e.key_ptr.*, "commitSha256")) continue;
-        base.object.put(e.key_ptr.*, e.value_ptr.*) catch return null;
+        base.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*) catch return null;
     }
     const hex = util.digestHex(alloc, base) catch return null;
     const sup = util.getStr(data, "commitSha256") orelse return null;
@@ -140,7 +141,12 @@ pub fn health(
         };
     }
     if (ops) |o| {
-        if (o.pendingCount() != 0) try util.append(&reasons, .{ .string = "unfinished_operations" });
+        const pending = o.pendingCount() catch blk: {
+            // An unreadable WAL is a failure, not "zero pending operations".
+            try util.append(&reasons, .{ .string = "operation_wal_unreadable" });
+            break :blk 1;
+        };
+        if (pending != 0) try util.append(&reasons, .{ .string = "unfinished_operations" });
     }
     _ = state_root;
     const ready = reasons.array.items.len == 0;

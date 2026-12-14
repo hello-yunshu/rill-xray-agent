@@ -27,13 +27,13 @@ pub const ReleaseCapabilities = struct {
     manifest: std.json.ObjectMap,
 
     pub fn load(alloc: Allocator, path: ?[]const u8) !ReleaseCapabilities {
-        const p = path orelse (std.posix.getenv("RILL_RELEASE_CAPABILITIES_PATH") orelse DEFAULT_RELEASE_CAPABILITIES_PATH);
-        var manifest = std.json.ObjectMap.init(alloc);
+        const p = path orelse (util.getenv("RILL_RELEASE_CAPABILITIES_PATH") orelse DEFAULT_RELEASE_CAPABILITIES_PATH);
+        var manifest: std.json.ObjectMap = .{};
         for (FEATURES) |f| {
             var e = util.objAlloc(alloc);
             try util.putBool(&e, "supported", true);
             try util.putBool(&e, "released", false);
-            try manifest.put(f, e);
+            try manifest.put(alloc, f, e);
         }
         var parsed = fs.readJson(alloc, p) catch return .{ .alloc = alloc, .manifest = manifest };
         defer parsed.deinit();
@@ -52,7 +52,7 @@ pub const ReleaseCapabilities = struct {
             var e = util.objAlloc(alloc);
             try util.putBool(&e, "supported", supported);
             try util.putBool(&e, "released", released);
-            try manifest.put(f, e);
+            try manifest.put(alloc, f, e);
         }
         return .{ .alloc = alloc, .manifest = manifest };
     }
@@ -88,7 +88,7 @@ pub const ReleaseCapabilities = struct {
             try util.putBool(&e, "supported", self.isSupported(f));
             try util.putBool(&e, "released", self.isReleased(f));
             try util.putStr(&e, "status", self.status(f, stage));
-            try features.object.put(f, e);
+            try features.object.put(util.scratch(), f, e);
         }
         try util.put(&out, "features", features);
         return out;
@@ -179,12 +179,12 @@ pub const AutoPolicy = struct {
             var po = util.objAlloc(self.alloc);
             try util.put(&po, "applied", util.objAlloc(self.alloc));
             try util.put(&po, "rolledBack", util.objAlloc(self.alloc));
-            try out.object.put("processedOutcomes", po);
+            try out.object.put(util.scratch(), "processedOutcomes", po);
         } else if (!validProcessed(processed.?)) {
             return self.corrupt("policy processedOutcomes must be a dict of kind -> {outcomeId: epoch}");
         }
         if (out.object.getPtr("fuseOpenedAtEpochSeconds") == null) {
-            try out.object.put("fuseOpenedAtEpochSeconds", .null);
+            try out.object.put(util.scratch(), "fuseOpenedAtEpochSeconds", .null);
         }
         return out;
     }
@@ -228,11 +228,11 @@ pub const AutoPolicy = struct {
 
     pub const Decision = struct {
         allowed: bool,
-        blocked: std.ArrayList([]const u8),
+        blocked: std.array_list.Managed([]const u8),
     };
 
     pub fn evaluate(self: *AutoPolicy, alloc: Allocator, recommendation_id: []const u8) !Decision {
-        var blocked = std.ArrayList([]const u8).init(alloc);
+        var blocked = std.array_list.Managed([]const u8).init(alloc);
         if (!self.integrity_valid) {
             try blocked.append("policy_corrupt");
             return .{ .allowed = false, .blocked = blocked };
@@ -283,9 +283,9 @@ pub const AutoPolicy = struct {
         if (outcome_id) |oid| {
             if (applied.object.contains(oid)) return;
         }
-        try self.state.object.put("lastAutoAtEpochSeconds", .{ .integer = now });
+        try self.state.object.put(util.scratch(), "lastAutoAtEpochSeconds", .{ .integer = now });
         const lbr = self.state.object.getPtr("lastByRecommendation").?;
-        try lbr.object.put(recommendation_id, .{ .integer = now });
+        try lbr.object.put(util.scratch(), recommendation_id, .{ .integer = now });
         var kept = util.arrAlloc(self.alloc);
         if (util.get(self.state, "mutationTimes")) |mt| {
             for (mt.array.items) |t| {
@@ -293,11 +293,11 @@ pub const AutoPolicy = struct {
             }
         }
         try kept.array.append(.{ .integer = now });
-        try self.state.object.put("mutationTimes", kept);
+        try self.state.object.put(util.scratch(), "mutationTimes", kept);
         if (!(util.getBool(self.state, "fuseOpen") orelse false)) {
-            try self.state.object.put("consecutiveRollbacks", .{ .integer = 0 });
+            try self.state.object.put(util.scratch(), "consecutiveRollbacks", .{ .integer = 0 });
         }
-        if (outcome_id) |oid| try applied.object.put(oid, .{ .integer = now });
+        if (outcome_id) |oid| try applied.object.put(util.scratch(), oid, .{ .integer = now });
         try self.persist();
     }
 
@@ -309,29 +309,33 @@ pub const AutoPolicy = struct {
             if (rolled.object.contains(oid)) return;
         }
         const cur = (util.getInt(self.state, "consecutiveRollbacks") orelse 0) + 1;
-        try self.state.object.put("consecutiveRollbacks", .{ .integer = cur });
+        try self.state.object.put(util.scratch(), "consecutiveRollbacks", .{ .integer = cur });
         if (cur >= self.config.fuse_limit) {
-            try self.state.object.put("fuseOpen", .{ .bool = true });
-            try self.state.object.put("fuseOpenedAtEpochSeconds", .{ .integer = now });
-            try self.state.object.put("fuseAcknowledged", .{ .bool = false });
+            try self.state.object.put(util.scratch(), "fuseOpen", .{ .bool = true });
+            try self.state.object.put(util.scratch(), "fuseOpenedAtEpochSeconds", .{ .integer = now });
+            try self.state.object.put(util.scratch(), "fuseAcknowledged", .{ .bool = false });
         }
-        if (outcome_id) |oid| try rolled.object.put(oid, .{ .integer = now });
+        if (outcome_id) |oid| try rolled.object.put(util.scratch(), oid, .{ .integer = now });
         try self.persist();
     }
 
     pub fn acknowledgeFuse(self: *AutoPolicy, acknowledged: bool) !void {
         try self.requireValid();
         if (acknowledged and (util.getBool(self.state, "fuseOpen") orelse false)) {
-            try self.state.object.put("fuseAcknowledged", .{ .bool = true });
-            try self.state.object.put("consecutiveRollbacks", .{ .integer = 0 });
+            try self.state.object.put(util.scratch(), "fuseAcknowledged", .{ .bool = true });
+            try self.state.object.put(util.scratch(), "consecutiveRollbacks", .{ .integer = 0 });
         } else if (!acknowledged) {
-            try self.state.object.put("fuseAcknowledged", .{ .bool = false });
+            try self.state.object.put(util.scratch(), "fuseAcknowledged", .{ .bool = false });
         }
         try self.persist();
     }
 
     fn persist(self: *AutoPolicy) !void {
         fs.writeJson(self.alloc, self.path, self.state, 0o600) catch return error.Io;
+        // Detach the persisted value from the request arena (if one is
+        // installed): long-lived policy state must not point into a frame that
+        // is released when the request ends.
+        self.state = util.clone(self.alloc, self.state) catch return error.Io;
     }
 };
 
@@ -370,7 +374,7 @@ pub const RootExecutionPolicy = struct {
     auto: AutoPolicy,
 
     pub fn load(alloc: Allocator, root_dir: ?[]const u8, now: ?i64, config: AutoConfig) !RootExecutionPolicy {
-        const dir = root_dir orelse std.posix.getenv("RILL_ROOT_POLICY_DIR") orelse DEFAULT_ROOT_DIR;
+        const dir = root_dir orelse util.getenv("RILL_ROOT_POLICY_DIR") orelse DEFAULT_ROOT_DIR;
         const ppath = try std.fmt.allocPrint(alloc, "{s}/execution-policy.json", .{dir});
         const lpath = try std.fmt.allocPrint(alloc, "{s}/auto-execution-ledger.json", .{dir});
         var self = RootExecutionPolicy{
@@ -467,14 +471,15 @@ pub const RootExecutionPolicy = struct {
 
     fn persistPolicy(self: *RootExecutionPolicy) !void {
         fs.writeJson(self.alloc, self.policy_path, self.policy, 0o600) catch return error.Io;
+        self.policy = util.clone(self.alloc, self.policy) catch return error.Io;
     }
 
     pub fn setMode(self: *RootExecutionPolicy, new_mode: []const u8) !bool {
         if (!inList(&MODES, new_mode)) return error.IllegalArgument;
         try self.requireValid();
         if (util.eql(self.mode(), new_mode)) return false;
-        try self.policy.object.put("mode", .{ .string = new_mode });
-        try self.policy.object.put("executionEpoch", .{ .integer = self.epoch() + 1 });
+        try self.policy.object.put(util.scratch(), "mode", .{ .string = new_mode });
+        try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.persistPolicy();
         return true;
     }
@@ -483,8 +488,8 @@ pub const RootExecutionPolicy = struct {
         if (!inList(&ROUTE_STAGES, stage)) return error.IllegalArgument;
         try self.requireValid();
         if (util.eql(self.routeStage(), stage)) return false;
-        try self.policy.object.put("routeStage", .{ .string = stage });
-        try self.policy.object.put("executionEpoch", .{ .integer = self.epoch() + 1 });
+        try self.policy.object.put(util.scratch(), "routeStage", .{ .string = stage });
+        try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.persistPolicy();
         return true;
     }
@@ -493,12 +498,12 @@ pub const RootExecutionPolicy = struct {
         try self.requireValid();
         var changed = false;
         if (!util.eql(self.mode(), "safe-disabled")) {
-            try self.policy.object.put("mode", .{ .string = "safe-disabled" });
+            try self.policy.object.put(util.scratch(), "mode", .{ .string = "safe-disabled" });
             changed = true;
         }
-        try self.policy.object.put("autoConfirmed", .{ .bool = false });
-        try self.policy.object.put("autoConfirmedAtEpochSeconds", .null);
-        try self.policy.object.put("executionEpoch", .{ .integer = self.epoch() + 1 });
+        try self.policy.object.put(util.scratch(), "autoConfirmed", .{ .bool = false });
+        try self.policy.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
+        try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.persistPolicy();
         return changed;
     }
@@ -506,22 +511,22 @@ pub const RootExecutionPolicy = struct {
     pub fn setAutoConfirmed(self: *RootExecutionPolicy, confirmed: bool) !bool {
         try self.requireValid();
         if (self.isAutoConfirmed() == confirmed) return false;
-        try self.policy.object.put("autoConfirmed", .{ .bool = confirmed });
+        try self.policy.object.put(util.scratch(), "autoConfirmed", .{ .bool = confirmed });
         if (confirmed) {
-            try self.policy.object.put("autoConfirmedAtEpochSeconds", .{ .integer = self.clock() });
+            try self.policy.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .{ .integer = self.clock() });
         } else {
-            try self.policy.object.put("autoConfirmedAtEpochSeconds", .null);
+            try self.policy.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
         }
-        try self.policy.object.put("executionEpoch", .{ .integer = self.epoch() + 1 });
+        try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.persistPolicy();
         return true;
     }
 
     pub fn resetPolicy(self: *RootExecutionPolicy) !void {
         try self.requireValid();
-        try self.policy.object.put("executionEpoch", .{ .integer = self.epoch() + 1 });
-        try self.policy.object.put("autoConfirmed", .{ .bool = false });
-        try self.policy.object.put("autoConfirmedAtEpochSeconds", .null);
+        try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
+        try self.policy.object.put(util.scratch(), "autoConfirmed", .{ .bool = false });
+        try self.policy.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
         try self.persistPolicy();
     }
 
@@ -536,7 +541,7 @@ pub const RootExecutionPolicy = struct {
         const b = util.getBool(before, "fuseAcknowledged") orelse false;
         const a = util.getBool(after, "fuseAcknowledged") orelse false;
         if (b != a) {
-            try self.policy.object.put("executionEpoch", .{ .integer = self.epoch() + 1 });
+            try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
             try self.persistPolicy();
         }
     }
@@ -553,7 +558,7 @@ pub const RootExecutionPolicy = struct {
         try util.putStr(&o, "mode", self.mode());
         try util.putStr(&o, "routeStage", self.routeStage());
         inline for (.{ "fuseOpen", "fuseAcknowledged", "fuseOpenedAtEpochSeconds", "consecutiveRollbacks", "consecutiveRollbackFuseLimit", "autoMutationsLastHour", "maxAutoMutationsPerHour", "globalCooldownRemainingSeconds", "lastAutoAtEpochSeconds" }) |key| {
-            try o.object.put(key, ledger.object.get(key).?);
+            try o.object.put(util.scratch(), key, ledger.object.get(key).?);
         }
         return o;
     }
@@ -574,7 +579,7 @@ pub const RootExecutionPolicy = struct {
     }
 
     pub fn evaluateAuto(self: *RootExecutionPolicy, alloc: Allocator, recommendation_id: []const u8, requested_epoch: i64, risk: []const u8, operations: util.Value) !AutoPolicy.Decision {
-        var blocked = std.ArrayList([]const u8).init(alloc);
+        var blocked = std.array_list.Managed([]const u8).init(alloc);
         if (!self.integrity()) {
             try blocked.append("policy_corrupt");
             return .{ .allowed = false, .blocked = blocked };
@@ -656,7 +661,7 @@ pub fn evaluateRoute(alloc: Allocator, rc: *const ReleaseCapabilities, in: Route
         try util.append(&b, .{ .string = "mode_observe_only" });
         return result(alloc, true, false, false, false, false, "observe", b);
     }
-    var blocked = std.ArrayList([]const u8).init(alloc);
+    var blocked = std.array_list.Managed([]const u8).init(alloc);
     if (!in.health_ready) try blocked.append("health_not_ready");
     if (in.recovery_required) try blocked.append("recovery_required");
     if (!in.observation_integrity_valid) try blocked.append("observation_integrity_invalid");
@@ -726,10 +731,10 @@ pub fn planFacts(plan: util.Value, now: i64, current_generation: i64, current_co
     var f = PlanFacts{ .plan_valid = false, .plan_not_expired = false, .generation_match = false, .config_hash_match = false, .execution_epoch_valid = false };
     if (!util.isObj(plan)) return f;
     f.plan_valid = (util.getInt(plan, "schemaVersion") orelse 0) == 1 and
-        (util.getStr(plan, "planSha256") orelse "").len > 0;
+        (util.getStr(plan, "planSha256") orelse @as([]const u8, "")).len > 0;
     if (util.getInt(plan, "expiresAtEpochSeconds")) |exp| f.plan_not_expired = now <= exp;
     f.generation_match = (util.getInt(plan, "configurationGeneration") orelse -1) == current_generation;
-    const sha = util.getStr(plan, "sourceConfigSha256") orelse "";
+    const sha: []const u8 = util.getStr(plan, "sourceConfigSha256") orelse "";
     f.config_hash_match = sha.len > 0 and util.eql(sha, current_config_sha);
     if (current_epoch) |e| f.execution_epoch_valid = e >= 0;
     return f;

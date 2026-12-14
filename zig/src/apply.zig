@@ -210,7 +210,7 @@ pub fn run(alloc: Allocator, cfg: Config) !util.Value {
 
     // Release gate (hard feature manifest).
     const release = try policy.ReleaseCapabilities.load(alloc, cfg.release_capabilities_path);
-    var reasons = std.ArrayList([]const u8).init(alloc);
+    var reasons = std.array_list.Managed([]const u8).init(alloc);
     const apply_type = util.getStr(req.?, "applyType").?;
     if (util.eql(apply_type, "manual")) {
         if (!release.isSupported("routeAssist")) try reasons.append("feature_not_supported") else if (!release.isReleased("routeAssist")) try reasons.append("feature_not_released");

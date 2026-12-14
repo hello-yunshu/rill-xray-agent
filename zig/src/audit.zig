@@ -6,18 +6,20 @@
 //!   audit/head.json             {"schemaVersion":1,"sequence":N,"headHash":H}
 //!   audit/append-intent.json    intent written before a commit
 //!   audit/.lock                 flock single-writer lock
-//!   audit/.audit-index.json     PRIVATE incremental-verify checkpoint
 //!
-//! ## Performance change (the reason this port exists)
+//! ## Verification contract
 //!
-//! The Python implementation re-verifies the WHOLE chain on every append and
-//! scans every segment line to find an event hash, so N appends cost O(N^2).
-//! This implementation keeps an in-memory head + segment index, verifies only
-//! new bytes on startup (`.audit-index.json` checkpoint) and appends in O(1).
+//! `verify()` is a FULL verification: it re-reads every segment, re-hashes
+//! every event and re-walks the sequence/previous-hash chain before comparing
+//! the head file. There is no checkpoint cache that could stand in for it, so
+//! a same-length rewrite of historical bytes, a truncated tail, a replaced or
+//! added segment and a stale/corrupt head are all detected. Appends stay O(1)
+//! because a commit writes a single line and then its head; the cached head is
+//! re-validated against disk before any new event is built (see achainHead),
+//! which is what keeps a Python fallback writer and this process consistent.
 //! Durable ordering is unchanged: segment line fsync -> head rename ->
 //! directory fsync, so a crash can never expose a head that references a
-//! non-durable event. `-Daudit-legacy-scan=true` rebuilds the O(N) behaviour
-//! for before/after measurement only.
+//! non-durable event.
 const std = @import("std");
 const util = @import("util.zig");
 const fs = @import("fsutil.zig");
@@ -33,15 +35,15 @@ pub const Error = error{
     SymlinkSegment,
     SymlinkIntent,
     InvalidEvent,
+    ChainMoved,
     FaultInjected,
     Io,
     OutOfMemory,
 };
 
-pub const GENESIS: [64]u8 = [_]u8{'0'} ** 64;
+pub const GENESIS: [64]u8 = @splat('0');
 pub const SEGMENT_BYTES: u64 = 1024 * 1024;
 pub const TOTAL_BYTES: u64 = 8 * 1024 * 1024;
-pub const INDEX_NAME = ".audit-index.json";
 pub const HEAD_NAME = "head.json";
 pub const INTENT_NAME = "append-intent.json";
 
@@ -62,18 +64,16 @@ pub const AuditLog = struct {
     head_path: []const u8,
     intent_path: []const u8,
     lock_path: []const u8,
-    index_path: []const u8,
     segment_bytes: u64,
     total_bytes: u64,
 
     seq: i64 = 0,
     head: [64]u8 = GENESIS,
     total_size: u64 = 0,
-    segments: std.ArrayList(Segment),
+    segments: std.array_list.Managed(Segment),
     last_seg_bytes: u64 = 0,
     head_size: u64 = 0,
     initialized: bool = false,
-    appends_since_index: u32 = 0,
 
     pub fn init(alloc: Allocator, root: []const u8) !*AuditLog {
         return initSized(alloc, root, SEGMENT_BYTES, TOTAL_BYTES);
@@ -100,10 +100,9 @@ pub const AuditLog = struct {
             .head_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, HEAD_NAME }),
             .intent_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, INTENT_NAME }),
             .lock_path = try std.fmt.allocPrint(alloc, "{s}/.lock", .{root}),
-            .index_path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, INDEX_NAME }),
             .segment_bytes = segment_bytes,
             .total_bytes = total_bytes,
-            .segments = std.ArrayList(Segment).init(alloc),
+            .segments = std.array_list.Managed(Segment).init(alloc),
         };
         try fs.mkdirp(root);
         return self;
@@ -113,7 +112,7 @@ pub const AuditLog = struct {
         // Phase 1: rebuild the segment list from disk.
         self.segments.clearRetainingCapacity();
         const names = fs.listNames(self.alloc, self.root) catch return Error.Io;
-        var seg_names = std.ArrayList([]const u8).init(self.alloc);
+        var seg_names = std.array_list.Managed([]const u8).init(self.alloc);
         defer seg_names.deinit();
         for (names) |n| {
             const name: []const u8 = n;
@@ -168,10 +167,11 @@ pub const AuditLog = struct {
         }
         const head = try self.readHead();
 
-        // Phase 2: incremental verify via the private checkpoint index.
-        var used_index = false;
-        if (try self.tryIncremental(head)) used_index = true;
-        if (!used_index) try self.fullVerifyAgainst(head);
+        // Phase 2: full content verification. Every historical event is
+        // re-hashed; the on-disk head must match the freshly scanned chain.
+        // There is deliberately no checkpoint shortcut here: a length/mtime
+        // equal rewrite of existing bytes is only detectable by re-hashing.
+        try self.fullVerifyAgainst(head);
 
         if (self.seq != head.sequence or !util.eql(&self.head, &head.hash)) return Error.HeadMismatch;
         self.last_seg_bytes = if (self.segments.items.len > 0) self.segments.items[self.segments.items.len - 1].bytes else 0;
@@ -195,68 +195,6 @@ pub const AuditLog = struct {
         return .{ .sequence = sequence, .hash = out };
     }
 
-    fn tryIncremental(self: *AuditLog, head: Head) anyerror!bool {
-        if (!fs.exists(self.index_path)) return false;
-        var parsed = fs.readJson(self.alloc, self.index_path) catch return false;
-        defer parsed.deinit();
-        const v = parsed.value;
-        if (!util.isObj(v)) return false;
-        if ((util.getInt(v, "schemaVersion") orelse 0) != 1) return false;
-        const idx_seq = util.getInt(v, "sequence") orelse return false;
-        const idx_hash = util.getStr(v, "headHash") orelse return false;
-        if (idx_hash.len != 64 or idx_seq < 0) return false;
-        const arr = util.get(v, "segments") orelse return false;
-        if (!util.isArr(arr)) return false;
-        if (arr.array.items.len != self.segments.items.len) return false;
-        for (arr.array.items, 0..) |entry, idx| {
-            if (!util.isObj(entry)) return false;
-            const name = util.getStr(entry, "name") orelse return false;
-            const bytes = util.getInt(entry, "bytes") orelse return false;
-            if (!util.eql(name, self.segments.items[idx].name)) return false;
-            const actual = self.segments.items[idx].bytes;
-            if (idx + 1 == self.segments.items.len) {
-                if (actual < @as(u64, @intCast(bytes))) return false;
-            } else if (actual != @as(u64, @intCast(bytes))) return false;
-        }
-        var seq = idx_seq;
-        var prev: [64]u8 = undefined;
-        @memcpy(&prev, idx_hash[0..64]);
-        const last = self.segments.items[self.segments.items.len - 1];
-        const last_path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, last.name });
-        const data = fs.readFileAlloc(self.alloc, last_path, 16 * 1024 * 1024) catch return false;
-        const start: usize = @intCast(@as(u64, @intCast(arrayLastBytes(v) orelse return false)));
-        if (start > data.len) return false;
-        const delta = data[start..];
-        if (delta.len == 0) {
-            self.seq = seq;
-            self.head = prev;
-            self.last_seg_bytes = last.bytes;
-            return true;
-        }
-        var arena = std.heap.ArenaAllocator.init(self.alloc);
-        defer arena.deinit();
-        const a = arena.allocator();
-        var lines = std.ArrayList([]const u8).init(a);
-        try splitLines(a, delta, &lines);
-        for (lines.items) |line| {
-            const r = try verifyLine(a, line, seq, &prev);
-            seq = r.sequence;
-            prev = r.hash;
-        }
-        if (seq != head.sequence or !util.eql(&prev, &head.hash)) return false;
-        self.seq = seq;
-        self.head = prev;
-        self.last_seg_bytes = last.bytes;
-        return true;
-    }
-
-    fn arrayLastBytes(v: util.Value) ?i64 {
-        const arr = util.get(v, "segments") orelse return null;
-        if (arr.array.items.len == 0) return null;
-        const last = arr.array.items[arr.array.items.len - 1];
-        return util.getInt(last, "bytes");
-    }
-
     fn scanSegments(self: *AuditLog) anyerror!Head {
         // One arena for the whole scan: per-line page_allocator parsing mmaps
         // and unmaps for every event and made a 10k chain scan ~10x slower.
@@ -268,7 +206,7 @@ pub const AuditLog = struct {
         for (self.segments.items) |seg| {
             const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, seg.name });
             const data = fs.readFileAlloc(self.alloc, path, 256 * 1024 * 1024) catch return Error.Io;
-            var lines = std.ArrayList([]const u8).init(a);
+            var lines = std.array_list.Managed([]const u8).init(a);
             try splitLines(a, data, &lines);
             for (lines.items) |line| {
                 const r = try verifyLine(a, line, seq, &prev);
@@ -284,15 +222,15 @@ pub const AuditLog = struct {
         if (scanned.sequence != head.sequence or !util.eql(&scanned.hash, &head.hash)) return Error.ChainInvalid;
         self.seq = scanned.sequence;
         self.head = scanned.hash;
-        try self.writeIndex();
     }
 
-    /// Public verify: returns the cached head. Integrity is maintained
-    /// incrementally (every append verifies its own link); a full-chain
-    /// re-verification is available through `verifyFull`.
+    /// Integrity verification. This is a FULL chain verification: every
+    /// segment is re-read and every event digest / sequence / previous-hash
+    /// link is recomputed, then the head file must match exactly. A checkpoint
+    /// index can never stand in for it (a same-length rewrite of historical
+    /// bytes is only detectable by re-hashing the content).
     pub fn verify(self: *AuditLog) anyerror!Head {
-        if (!self.initialized) try self.refresh();
-        return .{ .sequence = self.seq, .hash = self.head };
+        return self.verifyFull();
     }
 
     pub fn verifyFull(self: *AuditLog) anyerror!Head {
@@ -307,23 +245,6 @@ pub const AuditLog = struct {
 
     pub fn totalBytes(self: *AuditLog) u64 {
         return self.total_size;
-    }
-
-    fn writeIndex(self: *AuditLog) anyerror!void {
-        var root = util.objAlloc(self.alloc);
-        try util.putInt(&root, "schemaVersion", 1);
-        try util.putInt(&root, "sequence", self.seq);
-        try util.putStr(&root, "headHash", &self.head);
-        var segs = util.arrAlloc(self.alloc);
-        for (self.segments.items) |seg| {
-            var o = util.objAlloc(self.alloc);
-            try util.putStr(&o, "name", seg.name);
-            try util.putInt(&o, "bytes", @intCast(seg.bytes));
-            try util.append(&segs, o);
-        }
-        try util.put(&root, "segments", segs);
-        fs.writeJson(self.alloc, self.index_path, root, 0o600) catch return Error.Io;
-        self.appends_since_index = 0;
     }
 
     pub fn buildEvent(
@@ -351,12 +272,23 @@ pub const AuditLog = struct {
         return e;
     }
 
+    /// Head to chain the next event onto. The cached head is only a hint: it is
+    /// re-validated against the durable head before use, and any divergence
+    /// (another process — e.g. the Python fallback — appended or rewrote the
+    /// chain) forces a full re-verification instead of trusting the cache.
     fn achainHead(self: *AuditLog) anyerror!Head {
         if (!self.initialized) try self.refresh();
         if (fs.exists(self.intent_path)) return self.reconcile();
-        if (fs.exists(self.head_path)) return .{ .sequence = self.seq, .hash = self.head };
-        if (self.segments.items.len > 0) return Error.HeadMissing;
-        return .{ .sequence = 0, .hash = GENESIS };
+        if (!fs.exists(self.head_path)) {
+            if (self.segments.items.len > 0) return Error.HeadMissing;
+            return .{ .sequence = 0, .hash = GENESIS };
+        }
+        const disk = try self.readHead();
+        if (disk.sequence != self.seq or !util.eql(&disk.hash, &self.head)) {
+            try self.refresh();
+            if (self.seq != disk.sequence or !util.eql(&self.head, &disk.hash)) return Error.HeadMismatch;
+        }
+        return .{ .sequence = self.seq, .hash = self.head };
     }
 
     pub fn reserve(self: *AuditLog, event: util.Value) anyerror!util.Value {
@@ -387,7 +319,7 @@ pub const AuditLog = struct {
             if (!util.eql(got, want)) return false;
         }
         fs.unlink(self.intent_path);
-        fs.fsyncDir(self.root) catch {};
+        try fs.fsyncDir(self.root);
         return true;
     }
 
@@ -395,11 +327,23 @@ pub const AuditLog = struct {
         if (!self.initialized) try self.refresh();
         var lock = try fs.FileLock.acquire(self.lock_path);
         defer lock.release();
-        if (std.posix.getenv("RILL_AUDIT_IO_ERROR")) |v| {
+        if (util.getenv("RILL_AUDIT_IO_ERROR")) |v| {
             if (util.eql(v, "1")) return Error.FaultInjected;
         }
         const e_hash = util.getStr(event, "eventHash") orelse return Error.InvalidEvent;
         const e_seq = util.getInt(event, "sequence") orelse return Error.InvalidEvent;
+
+        // Serialize against every writer (this process, the Python fallback and
+        // a restarting twin) and refuse to append onto a head that moved after
+        // the event was built: the resulting line would fork the chain.
+        if (!fs.exists(self.intent_path)) {
+            const prev = util.getStr(event, "previousEventHash") orelse return Error.InvalidEvent;
+            const disk = if (fs.exists(self.head_path)) try self.readHead() else Head{ .sequence = 0, .hash = GENESIS };
+            if (disk.sequence != e_seq - 1 or !util.eql(&disk.hash, prev)) {
+                try self.refresh();
+                return Error.ChainMoved;
+            }
+        }
 
         if (build_options.audit_legacy_scan) {
             // Benchmark baseline: two full-chain passes per append, exactly
@@ -424,7 +368,7 @@ pub const AuditLog = struct {
             }
             if (!keep) {
                 fs.unlink(self.intent_path);
-                fs.fsyncDir(self.root) catch {};
+                try fs.fsyncDir(self.root);
             }
         }
         if (build_options.audit_legacy_scan) {
@@ -432,17 +376,15 @@ pub const AuditLog = struct {
         } else if (!self.containsFast(e_hash)) {
             try self.appendSegment(event, e_hash, e_seq);
         }
-        if (std.posix.getenv("RILL_AUDIT_FAIL_AFTER_EVENT")) |v| {
+        if (util.getenv("RILL_AUDIT_FAIL_AFTER_EVENT")) |v| {
             if (util.eql(v, "1")) return Error.FaultInjected;
         }
         try self.writeHead(e_seq, e_hash);
         fs.unlink(self.intent_path);
-        fs.fsyncDir(self.root) catch {};
+        try fs.fsyncDir(self.root);
         self.seq = e_seq;
         @memcpy(&self.head, e_hash[0..64]);
         self.head_size = fs.fileSize(self.head_path) catch 0;
-        self.appends_since_index += 1;
-        if (self.appends_since_index >= 256) try self.writeIndex();
     }
 
     fn writeHead(self: *AuditLog, seq: i64, hash: []const u8) anyerror!void {
@@ -462,15 +404,9 @@ pub const AuditLog = struct {
         if (self.segments.items.len == 0) return false;
         const last = self.segments.items[self.segments.items.len - 1];
         const path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, last.name }) catch return false;
-        var f = std.fs.cwd().openFile(path, .{}) catch return false;
-        defer f.close();
-        const size = f.getEndPos() catch return false;
-        const window: u64 = @min(size, 64 * 1024);
-        f.seekTo(size - window) catch return false;
-        const buf = self.alloc.alloc(u8, @intCast(window)) catch return false;
-        defer self.alloc.free(buf);
-        const n = f.readAll(buf) catch return false;
-        const data = buf[0..n];
+        defer self.alloc.free(path);
+        const data = fs.readTailAlloc(self.alloc, path, 64 * 1024) catch return false;
+        defer self.alloc.free(data);
         var end = data.len;
         while (end > 0 and data[end - 1] == '\n') end -= 1;
         const start = if (std.mem.lastIndexOfScalar(u8, data[0..end], '\n')) |p| p + 1 else 0;
@@ -527,16 +463,14 @@ pub const AuditLog = struct {
         }
         const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, target_name });
         if (fs.isSymlink(path)) return Error.SymlinkSegment;
-        const created = target_bytes == 0 and !fs.exists(path);
-        var f = std.fs.cwd().openFile(path, .{ .mode = .read_write }) catch blk: {
-            break :blk std.fs.cwd().createFile(path, .{ .read = true, .truncate = false, .mode = 0o600 }) catch return Error.Io;
-        };
+        const created = target_bytes == 0 and !(fs.existsStrict(path) catch return Error.Io);
+        const f = fs.createNoFollow(path, 0o600, false) catch return Error.Io;
         defer f.close();
         try f.seekTo(target_bytes);
         f.writeAll(line) catch return Error.Io;
         f.writeAll("\n") catch return Error.Io;
-        std.posix.fsync(f.handle) catch return Error.Io;
-        if (created) fs.fsyncDir(self.root) catch {};
+        f.sync() catch return Error.Io;
+        if (created) try fs.fsyncDir(self.root);
         if (target_bytes == 0 and !created) {
             // Existing empty active segment (fresh journal).
         }
@@ -564,10 +498,9 @@ pub const AuditLog = struct {
         if (!self.containsFast(hash)) try self.appendSegment(ev, hash, seq);
         try self.writeHead(seq, hash);
         fs.unlink(self.intent_path);
-        fs.fsyncDir(self.root) catch {};
+        try fs.fsyncDir(self.root);
         self.seq = seq;
         @memcpy(&self.head, hash[0..64]);
-        try self.writeIndex();
         return .{ .sequence = self.seq, .hash = self.head };
     }
 
@@ -599,7 +532,7 @@ fn parseSegmentNumber(name: []const u8) ?i64 {
     return std.fmt.parseInt(i64, rest, 10) catch null;
 }
 
-fn splitLines(alloc: Allocator, data: []const u8, out: *std.ArrayList([]const u8)) anyerror!void {
+fn splitLines(alloc: Allocator, data: []const u8, out: *std.array_list.Managed([]const u8)) anyerror!void {
     if (data.len == 0) return;
     var it = std.mem.splitScalar(u8, data, '\n');
     while (it.next()) |line| {
@@ -630,7 +563,7 @@ fn verifyLine(alloc: std.mem.Allocator, line: []const u8, prev_seq: i64, prev_ha
     var it = v.object.iterator();
     while (it.next()) |e| {
         if (util.eql(e.key_ptr.*, "eventHash")) continue;
-        try copy.object.put(e.key_ptr.*, e.value_ptr.*);
+        try copy.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
     }
     const hex = util.digestHex(alloc, copy) catch return Error.ChainInvalid;
     if (!util.eql(&hex, sup)) return Error.ChainInvalid;
@@ -643,9 +576,9 @@ test "audit append and verify" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    var tmp = util.TestTmp.init("tmp") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
     var log = try AuditLog.init(a, root);
     var details = util.objAlloc(a);
     try util.putStr(&details, "k", "v");
@@ -656,4 +589,76 @@ test "audit append and verify" {
     const head2 = try reopened.verify();
     try std.testing.expectEqual(@as(i64, 1), head2.sequence);
     try std.testing.expectEqualStrings(&head.hash, &head2.hash);
+}
+
+test "verify detects a same-length rewrite of a historical event while running" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-tamper") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    var log = try AuditLog.init(a, root);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "original");
+    _ = try log.append("test.event", "system", "runtime", details, 100);
+    _ = try log.append("test.event", "system", "runtime", details, 101);
+    // First verification populates the in-memory head.
+    _ = try log.verify();
+    // Rewrite a COMPLETE historical line without changing its length: only a
+    // content re-hash can notice.
+    const seg_path = try std.fmt.allocPrint(a, "{s}/events-000001.jsonl", .{root});
+    const before = try fs.readFileAllocStrict(a, seg_path, 1024 * 1024);
+    const patched = try a.dupe(u8, before);
+    const needle = "original";
+    const idx = std.mem.indexOf(u8, patched, needle) orelse return error.SkipZigTest;
+    @memcpy(patched[idx .. idx + needle.len], "ORIGINAL");
+    try std.testing.expectEqual(before.len, patched.len);
+    try fs.writeAtomic(seg_path, patched, 0o600);
+    try std.testing.expectError(error.ChainInvalid, log.verify());
+    // A fresh process must reject it as well (head still claims the old chain).
+    var reopened = try AuditLog.initLazy(a, root);
+    try std.testing.expectError(error.ChainInvalid, reopened.verify());
+}
+
+test "verify rejects a torn tail and a stale head" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-tail") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    var log = try AuditLog.init(a, root);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "v");
+    _ = try log.append("test.event", "system", "runtime", details, 100);
+    _ = try log.verify();
+    const seg_path = try std.fmt.allocPrint(a, "{s}/events-000001.jsonl", .{root});
+    // Incomplete write: a line without its newline terminator.
+    const partial = "{\"schemaVersion\":1,\"sequence\":2";
+    const f = try fs.openAppendNoFollow(seg_path, 0o600);
+    defer f.close();
+    try f.writeAll(partial);
+    try std.testing.expectError(error.ChainInvalid, log.verify());
+}
+
+test "rebuilding an event after another writer moved the head is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-moved") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    var writer = try AuditLog.init(a, root);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "v");
+    _ = try writer.append("test.event", "system", "runtime", details, 100);
+    // The event is chained onto head #1...
+    const stale = try writer.buildEvent("test.event", "system", "runtime", details, 102);
+    // ...then another process (e.g. the Python fallback) appends first.
+    var other = try AuditLog.init(a, root);
+    _ = try other.append("test.event", "system", "runtime", details, 101);
+    // Committing the stale event must fail closed instead of forking the chain.
+    try std.testing.expectError(error.ChainMoved, writer.commitEvent(stale));
+    _ = try writer.verify();
 }

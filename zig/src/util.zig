@@ -18,20 +18,87 @@ pub const Error = error{
     TooLarge,
 };
 
+/// Process environment, installed by every entrypoint from the `std.process.Init`
+/// value. Zig 0.17 no longer exposes a global `std.posix.getenv`, and reading
+/// the environment through an explicitly installed block keeps the fault
+/// injection / path overrides working without a libc dependency.
+var environ_block: std.process.Environ = .empty;
+
+pub fn setEnviron(e: std.process.Environ) void {
+    environ_block = e;
+}
+
+pub fn getenv(name: []const u8) ?[]const u8 {
+    if (std.process.Environ.getPosix(environ_block, name)) |v| return v;
+    return null;
+}
+
 pub fn parse(alloc: Allocator, bytes: []const u8) !Parsed {
     return std.json.parseFromSlice(Value, alloc, bytes, .{
         .allocate = .alloc_always,
     }) catch return Error.InvalidJson;
 }
 
+// ------------------------------------------------------------ map allocation
+
+/// Zig 0.17 made `std.json.ObjectMap` allocator-explicit: every insertion needs
+/// a gpa. Rather than threading one through ~700 call sites, the allocator of
+/// the value currently being built is tracked per thread:
+///
+///   * inside a request the worker installs its arena (see
+///     `RuntimeService.handle`), so the whole response tree is released at
+///     once when the request ends,
+///   * outside a request (startup, config loading) the process allocator is
+///     used for long-lived state,
+///   * long-lived values that are mutated while serving a request re-detach
+///     themselves with `util.clone(self.alloc, ...)` afterwards (see
+///     `AutoPolicy.save`), so nothing persistent ever points into an arena.
+threadlocal var scratch_alloc: ?Allocator = null;
+
+pub fn setScratch(a: ?Allocator) ?Allocator {
+    const prev = scratch_alloc;
+    scratch_alloc = a;
+    return prev;
+}
+
+pub fn scratch() Allocator {
+    return scratch_alloc orelse std.heap.smp_allocator;
+}
+
+/// Small futex-free mutex. Zig 0.17's `std.Io.Mutex` requires an Io instance
+/// for every lock; the critical sections here are a few instructions long
+/// (counters, worker registry), so an atomic spinlock with a yield is simpler
+/// and cannot be cancelled or starved by an Io driver.
+pub const SpinLock = struct {
+    state: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
+
+    pub fn lock(self: *SpinLock) void {
+        var spins: u32 = 0;
+        while (self.state.cmpxchgWeak(false, true, .acquire, .monotonic) != null) {
+            spins += 1;
+            if (spins > 64) {
+                std.Thread.yield() catch {};
+                spins = 0;
+            } else {
+                std.atomic.spinLoopHint();
+            }
+        }
+    }
+
+    pub fn unlock(self: *SpinLock) void {
+        self.state.store(false, .release);
+    }
+};
+
 // ---------------------------------------------------------------- constructors
 
 pub fn newObj() Value {
-    return .{ .object = std.json.ObjectMap.init(std.heap.page_allocator) };
+    return .{ .object = .{} };
 }
 
 pub fn objAlloc(alloc: Allocator) Value {
-    return .{ .object = std.json.ObjectMap.init(alloc) };
+    _ = alloc;
+    return .{ .object = .{} };
 }
 
 pub fn arrAlloc(alloc: Allocator) Value {
@@ -55,19 +122,19 @@ pub fn nul() Value {
 }
 
 pub fn put(obj: *Value, key: []const u8, val: Value) !void {
-    try obj.object.put(key, val);
+    try obj.object.put(scratch(), key, val);
 }
 
 pub fn putStr(obj: *Value, key: []const u8, val: []const u8) !void {
-    try obj.object.put(key, s(val));
+    try obj.object.put(scratch(), key, s(val));
 }
 
 pub fn putInt(obj: *Value, key: []const u8, val: i64) !void {
-    try obj.object.put(key, i(val));
+    try obj.object.put(scratch(), key, i(val));
 }
 
 pub fn putBool(obj: *Value, key: []const u8, val: bool) !void {
-    try obj.object.put(key, b(val));
+    try obj.object.put(scratch(), key, b(val));
 }
 
 pub fn append(arr: *Value, val: Value) !void {
@@ -155,9 +222,9 @@ pub fn clone(alloc: Allocator, v: Value) !Value {
             break :blk .{ .array = out };
         },
         .object => |o| blk: {
-            var out = std.json.ObjectMap.init(alloc);
+            var out: std.json.ObjectMap = .{};
             var it = o.iterator();
-            while (it.next()) |e| try out.put(try alloc.dupe(u8, e.key_ptr.*), try clone(alloc, e.value_ptr.*));
+            while (it.next()) |e| try out.put(alloc, try alloc.dupe(u8, e.key_ptr.*), try clone(alloc, e.value_ptr.*));
             break :blk .{ .object = out };
         },
     };
@@ -196,10 +263,10 @@ pub fn redact(alloc: Allocator, v: Value, key: []const u8) !Value {
     if (keySensitive(key)) return .{ .string = "<redacted>" };
     return switch (v) {
         .object => |o| blk: {
-            var out = std.json.ObjectMap.init(alloc);
+            var out: std.json.ObjectMap = .{};
             var it = o.iterator();
             while (it.next()) |e| {
-                try out.put(e.key_ptr.*, try redact(alloc, e.value_ptr.*, e.key_ptr.*));
+                try out.put(alloc, try alloc.dupe(u8, e.key_ptr.*), try redact(alloc, e.value_ptr.*, e.key_ptr.*));
             }
             break :blk .{ .object = out };
         },
@@ -215,9 +282,32 @@ pub fn redact(alloc: Allocator, v: Value, key: []const u8) !Value {
 
 // ---------------------------------------------------------------- canonical JSON
 
+/// Minimal buffered writer used by the canonical/pretty encoders. Zig 0.17
+/// removed `ArrayList.writer()`, and the JSON contract here is a byte-for-byte
+/// match with Python, so the encoder keeps writing into one array.
+pub const Buf = struct {
+    list: *std.array_list.Managed(u8),
+    alloc: Allocator,
+
+    pub fn writeAll(self: Buf, bytes: []const u8) !void {
+        try self.list.appendSlice(bytes);
+    }
+
+    pub fn writeByte(self: Buf, byte: u8) !void {
+        try self.list.append(byte);
+    }
+
+    pub fn print(self: Buf, comptime fmt: []const u8, args: anytype) !void {
+        const text = try std.fmt.allocPrint(self.alloc, fmt, args);
+        defer self.alloc.free(text);
+        try self.list.appendSlice(text);
+    }
+};
+
 pub fn canonicalAlloc(alloc: Allocator, v: Value) ![]u8 {
-    var out = std.ArrayList(u8).init(alloc);
-    try writeCanonical(out.writer(), v);
+    var out = std.array_list.Managed(u8).init(alloc);
+    const w = Buf{ .list = &out, .alloc = alloc };
+    try writeCanonical(w, v);
     return out.toOwnedSlice();
 }
 
@@ -225,12 +315,12 @@ pub fn writeCanonical(w: anytype, v: Value) !void {
     switch (v) {
         .null => try w.writeAll("null"),
         .bool => |x| try w.writeAll(if (x) "true" else "false"),
-        .integer => |x| try std.fmt.format(w, "{d}", .{x}),
+        .integer => |x| try w.print("{d}", .{x}),
         .float => |x| {
             if (std.math.isNan(x) or std.math.isInf(x)) return Error.NonCanonicalNumber;
             // Python repr(float) shortest round-trip; `{d}` emits the shortest
             // decimal form as well for the values this protocol carries.
-            try std.fmt.format(w, "{d}", .{x});
+            try w.print("{d}", .{x});
         },
         .number_string => |x| try w.writeAll(x),
         .string => |x| try writeString(w, x),
@@ -244,7 +334,7 @@ pub fn writeCanonical(w: anytype, v: Value) !void {
         },
         .object => |o| {
             try w.writeByte('{');
-            var keys = std.ArrayList([]const u8).init(std.heap.page_allocator);
+            var keys = std.array_list.Managed([]const u8).init(std.heap.page_allocator);
             defer keys.deinit();
             var it = o.iterator();
             while (it.next()) |e| try keys.append(e.key_ptr.*);
@@ -350,10 +440,89 @@ pub fn uuid5Dns(name: []const u8) [36]u8 {
 pub fn nowSeconds() i64 {
     // Test-only deterministic clock used by the equivalence harness. Never set
     // in production units.
-    if (std.posix.getenv("RILL_TEST_NOW_EPOCH_SECONDS")) |v| {
+    if (getenv("RILL_TEST_NOW_EPOCH_SECONDS")) |v| {
         if (std.fmt.parseInt(i64, v, 10) catch null) |fixed| return fixed;
     }
-    return std.time.timestamp();
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.REALTIME, &ts);
+    return @intCast(ts.sec);
+}
+
+/// Entropy without std.crypto.random (removed in 0.17): getrandom(2) with a
+/// /dev/urandom fallback. Used for request ids and unique temp-file suffixes.
+pub fn randomBytes(buf: []u8) void {
+    var off: usize = 0;
+    while (off < buf.len) {
+        const rc = std.os.linux.getrandom(buf.ptr + off, buf.len - off, 0);
+        switch (std.os.linux.errno(rc)) {
+            .SUCCESS => {
+                if (rc == 0) break;
+                off += rc;
+            },
+            .INTR => continue,
+            else => break,
+        }
+    }
+    if (off == buf.len) return;
+    var f = @import("fsutil.zig").openReadNoFollow("/dev/urandom") catch return;
+    defer f.close();
+    _ = f.readAll(buf[off..]) catch 0;
+}
+
+/// Scratch directory for tests. Zig 0.17's `std.testing.tmpDir` hands back an
+/// `Io.Dir`; the test code here only needs a path, so create a unique
+/// directory under TMPDIR (or /tmp) instead.
+pub fn testTmpDir(alloc: Allocator, tag: []const u8) ![]u8 {
+    var rand: [8]u8 = undefined;
+    randomBytes(&rand);
+    const hex = std.fmt.bytesToHex(rand, .lower);
+    const root = getenv("TMPDIR") orelse "/tmp";
+    const path = try std.fmt.allocPrint(alloc, "{s}/rxa-{s}-{s}", .{ root, tag, hex });
+    @import("fsutil.zig").mkdirp(path) catch return FsErr.Io;
+    return path;
+}
+
+pub const FsErr = error{Io};
+
+/// Path-owning scratch directory used by the unit tests.
+pub const TestTmp = struct {
+    alloc: Allocator,
+    path: []u8,
+
+    pub fn init(tag: []const u8) !TestTmp {
+        const alloc = std.testing.allocator;
+        return .{ .alloc = alloc, .path = try testTmpDir(alloc, tag) };
+    }
+
+    pub fn pathBuf(self: *TestTmp) []const u8 {
+        return self.path;
+    }
+
+    pub fn deinit(self: *TestTmp) void {
+        _ = @import("fsutil.zig").removeTree(self.path) catch {};
+        self.alloc.free(self.path);
+    }
+};
+
+pub fn sleepMillis(ms: u64) void {
+    const req = std.os.linux.timespec{
+        .sec = @intCast(ms / 1000),
+        .nsec = @intCast((ms % 1000) * std.time.ns_per_ms),
+    };
+    var rem: std.os.linux.timespec = undefined;
+    _ = std.os.linux.nanosleep(&req, &rem);
+}
+
+pub fn nanoTimestamp() i128 {
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(i128, ts.sec) * std.time.ns_per_s + ts.nsec;
+}
+
+pub fn nowMillis() i64 {
+    var ts: std.os.linux.timespec = undefined;
+    _ = std.os.linux.clock_gettime(.MONOTONIC, &ts);
+    return @as(i64, @intCast(ts.sec)) * 1000 + @divTrunc(@as(i64, @intCast(ts.nsec)), 1_000_000);
 }
 
 pub fn eql(x: []const u8, y: []const u8) bool {
@@ -386,7 +555,7 @@ pub fn pyStrAlloc(alloc: Allocator, v: Value) ![]u8 {
         .number_string => |x| alloc.dupe(u8, x),
         .string => |x| alloc.dupe(u8, x),
         .array => |a| blk: {
-            var out = std.ArrayList(u8).init(alloc);
+            var out = std.array_list.Managed(u8).init(alloc);
             try out.append('[');
             for (a.items, 0..) |item, idx| {
                 if (idx != 0) try out.appendSlice(", ");
@@ -397,14 +566,15 @@ pub fn pyStrAlloc(alloc: Allocator, v: Value) ![]u8 {
             break :blk try out.toOwnedSlice();
         },
         .object => |o| blk: {
-            var out = std.ArrayList(u8).init(alloc);
+            var out = std.array_list.Managed(u8).init(alloc);
             try out.append('{');
             var first = true;
             var it = o.iterator();
             while (it.next()) |e| {
                 if (!first) try out.appendSlice(", ");
                 first = false;
-                try writeString(out.writer(), e.key_ptr.*);
+                const key_piece = try pyStrAlloc(alloc, .{ .string = e.key_ptr.* });
+                try out.appendSlice(key_piece);
                 try out.appendSlice(": ");
                 const piece = try pyStrAlloc(alloc, e.value_ptr.*);
                 try out.appendSlice(piece);
@@ -417,8 +587,9 @@ pub fn pyStrAlloc(alloc: Allocator, v: Value) ![]u8 {
 
 /// Python `json.dumps(v, sort_keys=True, ensure_ascii=False, indent=2)`.
 pub fn prettyAlloc(alloc: Allocator, v: Value) ![]u8 {
-    var out = std.ArrayList(u8).init(alloc);
-    try writePretty(out.writer(), v, 0);
+    var out = std.array_list.Managed(u8).init(alloc);
+    const w = Buf{ .list = &out, .alloc = alloc };
+    try writePretty(w, v, 0);
     return out.toOwnedSlice();
 }
 
@@ -429,7 +600,7 @@ fn writePretty(w: anytype, v: Value, level: usize) !void {
                 try w.writeAll("{}");
                 return;
             }
-            var keys = std.ArrayList([]const u8).init(std.heap.page_allocator);
+            var keys = std.array_list.Managed([]const u8).init(std.heap.page_allocator);
             defer keys.deinit();
             var it = o.iterator();
             while (it.next()) |e| try keys.append(e.key_ptr.*);
@@ -477,8 +648,9 @@ fn writeIndent(w: anytype, level: usize) !void {
 /// Python `json.dumps(v, sort_keys=True, ensure_ascii=False)` with the default
 /// separators (", ", ": "), used by selector-value digest material.
 pub fn pyJsonDumps(alloc: Allocator, v: Value) ![]u8 {
-    var out = std.ArrayList(u8).init(alloc);
-    try writePyJson(out.writer(), v, alloc);
+    var out = std.array_list.Managed(u8).init(alloc);
+    const w = Buf{ .list = &out, .alloc = alloc };
+    try writePyJson(w, v, alloc);
     return out.toOwnedSlice();
 }
 
@@ -486,8 +658,8 @@ fn writePyJson(w: anytype, v: Value, alloc: Allocator) !void {
     switch (v) {
         .null => try w.writeAll("null"),
         .bool => |x| try w.writeAll(if (x) "true" else "false"),
-        .integer => |x| try std.fmt.format(w, "{d}", .{x}),
-        .float => |x| try std.fmt.format(w, "{d}", .{x}),
+        .integer => |x| try w.print("{d}", .{x}),
+        .float => |x| try w.print("{d}", .{x}),
         .number_string => |x| try w.writeAll(x),
         .string => |x| try writeString(w, x),
         .array => |a| {
@@ -500,7 +672,7 @@ fn writePyJson(w: anytype, v: Value, alloc: Allocator) !void {
         },
         .object => |o| {
             try w.writeByte('{');
-            var keys = std.ArrayList([]const u8).init(alloc);
+            var keys = std.array_list.Managed([]const u8).init(alloc);
             defer keys.deinit();
             var it = o.iterator();
             while (it.next()) |e| try keys.append(e.key_ptr.*);

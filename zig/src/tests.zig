@@ -34,11 +34,10 @@ test "uuid5 dns namespace" {
 }
 
 test "runtime executes two mutations in separate connection arenas" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const base = try tmp.dir.realpathAlloc(alloc, ".");
+    const alloc = std.heap.smp_allocator;
+    var tmp = util.TestTmp.init("tmp") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const base = try alloc.dupe(u8, tmp.pathBuf());
     defer alloc.free(base);
     const p = struct {
         fn join(a: std.mem.Allocator, b: []const u8, n: []const u8) ![]const u8 {

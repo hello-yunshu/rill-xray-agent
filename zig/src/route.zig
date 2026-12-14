@@ -48,14 +48,14 @@ pub fn selectorValueDigest(alloc: Allocator, field: []const u8, value: util.Valu
     var material: []const u8 = undefined;
     switch (value) {
         .array => |arr| {
-            var parts = std.ArrayList([]const u8).init(alloc);
+            var parts = std.array_list.Managed([]const u8).init(alloc);
             for (arr.items) |item| try parts.append(try util.pyJsonDumps(alloc, item));
             std.mem.sort([]const u8, parts.items, {}, struct {
                 fn lt(_: void, a: []const u8, b: []const u8) bool {
                     return std.mem.lessThan(u8, a, b);
                 }
             }.lt);
-            var joined = std.ArrayList(u8).init(alloc);
+            var joined = std.array_list.Managed(u8).init(alloc);
             for (parts.items, 0..) |p, idx| {
                 if (idx != 0) try joined.append(';');
                 try joined.appendSlice(p);
@@ -173,7 +173,7 @@ pub fn analyze(alloc: Allocator, topology: util.Value, now: i64) !util.Value {
     if (intent_rules.array.items.len > 0) {
         const entries = try intentRestore(alloc, rule_items, intent_rules);
         if (entries.len > 0) {
-            var kinds = std.ArrayList([]const u8).init(alloc);
+            var kinds = std.array_list.Managed([]const u8).init(alloc);
             var kind_arr = util.arrAlloc(alloc);
             for (entries) |e| {
                 const k = util.getStr(e, "kind") orelse continue;
@@ -192,7 +192,7 @@ pub fn analyze(alloc: Allocator, topology: util.Value, now: i64) !util.Value {
             }
             var ops_sem = util.objAlloc(alloc);
             try util.put(&ops_sem, "intentKinds", kind_arr);
-            var reason = std.ArrayList(u8).init(alloc);
+            var reason = std.array_list.Managed(u8).init(alloc);
             try reason.appendSlice("managed-route-intent-restore:");
             for (kinds.items, 0..) |k, idx| {
                 if (idx != 0) try reason.append(',');
@@ -206,7 +206,7 @@ pub fn analyze(alloc: Allocator, topology: util.Value, now: i64) !util.Value {
     // Shadowing analysis.
     var seen = std.StringHashMap(i64).init(alloc);
     var shadowed = std.AutoHashMap(i64, i64).init(alloc);
-    var order = std.ArrayList(i64).init(alloc);
+    var order = std.array_list.Managed(i64).init(alloc);
     for (rule_items) |r| {
         const idx = util.getInt(r, "ruleIndex") orelse 0;
         var pred = util.objAlloc(alloc);
@@ -220,7 +220,7 @@ pub fn analyze(alloc: Allocator, topology: util.Value, now: i64) !util.Value {
             try seen.put(try alloc.dupe(u8, &key), idx);
         }
     }
-    var managed_shadow = std.ArrayList(i64).init(alloc);
+    var managed_shadow = std.array_list.Managed(i64).init(alloc);
     for (order.items) |s| {
         if (containsI64(managed_indexes, s)) try managed_shadow.append(s);
     }
@@ -228,12 +228,12 @@ pub fn analyze(alloc: Allocator, topology: util.Value, now: i64) !util.Value {
         // Python sorted(dict.items()) then f'{s}<{b}' joined by ','.
         std.mem.sort(i64, managed_shadow.items, {}, std.sort.asc(i64));
         var pairs = util.arrAlloc(alloc);
-        var reason = std.ArrayList(u8).init(alloc);
+        var reason = std.array_list.Managed(u8).init(alloc);
         try reason.appendSlice("managed-rule-shadowed:");
         for (managed_shadow.items, 0..) |s, idx| {
             const b = shadowed.get(s).?;
             if (idx != 0) try reason.append(',');
-            try reason.writer().print("{d}<{d}", .{ s, b });
+            try reason.print("{d}<{d}", .{ s, b });
             var pair = util.arrAlloc(alloc);
             try util.append(&pair, .{ .integer = s });
             try util.append(&pair, .{ .integer = b });
@@ -244,7 +244,7 @@ pub fn analyze(alloc: Allocator, topology: util.Value, now: i64) !util.Value {
         var extra = util.objAlloc(alloc);
         var shadow_map = util.objAlloc(alloc);
         for (managed_shadow.items) |s| {
-            try shadow_map.object.put(try std.fmt.allocPrint(alloc, "{d}", .{s}), .{ .integer = shadowed.get(s).? });
+            try shadow_map.object.put(util.scratch(), try std.fmt.allocPrint(alloc, "{d}", .{s}), .{ .integer = shadowed.get(s).? });
         }
         try util.put(&extra, "shadowing", shadow_map);
         return recommendation(alloc, topology, semantics, generation, source_sha, now, "managed-rule-shadowed", "low", try reason.toOwnedSlice(), ops_sem, "shadowing", shadow_map);
@@ -272,7 +272,7 @@ fn intentRestore(alloc: Allocator, rule_items: []const util.Value, intent_rules:
         nw[old.len] = r;
         gop.value_ptr.* = nw;
     }
-    var out = std.ArrayList(util.Value).init(alloc);
+    var out = std.array_list.Managed(util.Value).init(alloc);
     for (intent_rules.array.items) |entry| {
         if (!util.isObj(entry)) continue;
         const selector_type = util.getStr(entry, "selectorType") orelse continue;
@@ -412,12 +412,12 @@ pub fn canonicalizeOperation(alloc: Allocator, op: util.Value) !util.Value {
         if (util.eql(key, "position") or util.eql(key, "ruleIndex") or util.eql(key, "fromIndex") or util.eql(key, "toIndex")) {
             const iv = util.parseI64(val) orelse return error.Unsafe;
             if (iv < 0) return error.Unsafe;
-            try clean.object.put(key, .{ .integer = iv });
+            try clean.object.put(util.scratch(), key, .{ .integer = iv });
         } else if (util.eql(key, "selectorValue")) {
             switch (val) {
                 .string => |s| {
                     _ = try safeString(.{ .string = s });
-                    try clean.object.put(key, .{ .string = s });
+                    try clean.object.put(util.scratch(), key, .{ .string = s });
                 },
                 .array => |arr| {
                     var vals = util.arrAlloc(alloc);
@@ -426,13 +426,13 @@ pub fn canonicalizeOperation(alloc: Allocator, op: util.Value) !util.Value {
                         _ = try safeString(item);
                         try util.append(&vals, item);
                     }
-                    try clean.object.put(key, vals);
+                    try clean.object.put(util.scratch(), key, vals);
                 },
                 else => return error.Unsafe,
             }
         } else {
             const s = try safeString(val);
-            try clean.object.put(key, .{ .string = s });
+            try clean.object.put(util.scratch(), key, .{ .string = s });
         }
     }
     var out = util.objAlloc(alloc);
@@ -512,7 +512,7 @@ fn opsFromIntent(alloc: Allocator, rec: util.Value, rules: util.Value) !PlanOutc
         var pit = params.object.iterator();
         while (pit.next()) |pe| {
             if (pe.value_ptr.* == .null) continue;
-            try filtered.object.put(pe.key_ptr.*, pe.value_ptr.*);
+            try filtered.object.put(util.scratch(), pe.key_ptr.*, pe.value_ptr.*);
         }
         var raw = util.objAlloc(alloc);
         try util.putStr(&raw, "op", opname);
@@ -526,14 +526,14 @@ fn opsFromIntent(alloc: Allocator, rec: util.Value, rules: util.Value) !PlanOutc
 
 fn reasonCode(alloc: Allocator, ops: util.Value) ![]u8 {
     if (!util.isArr(ops) or ops.array.items.len == 0) return alloc.dupe(u8, "no-operations");
-    var kinds = std.ArrayList([]const u8).init(alloc);
+    var kinds = std.array_list.Managed([]const u8).init(alloc);
     for (ops.array.items) |o| try kinds.append(util.getStr(o, "op") orelse "");
     std.mem.sort([]const u8, kinds.items, {}, struct {
         fn lt(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.lessThan(u8, a, b);
         }
     }.lt);
-    var out = std.ArrayList(u8).init(alloc);
+    var out = std.array_list.Managed(u8).init(alloc);
     try out.appendSlice("managed-route-plan:");
     var last: ?[]const u8 = null;
     for (kinds.items) |k| {
@@ -564,7 +564,7 @@ pub fn planDigest(alloc: Allocator, plan: util.Value) ![64]u8 {
     var it = plan.object.iterator();
     while (it.next()) |e| {
         if (util.eql(e.key_ptr.*, "planSha256")) continue;
-        try body.object.put(e.key_ptr.*, e.value_ptr.*);
+        try body.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
     }
     return util.digestHex(alloc, body);
 }
@@ -647,7 +647,7 @@ pub fn buildPlan(
         }
     }
     const sha = try planDigest(alloc, plan);
-    try plan.object.put("planSha256", .{ .string = try alloc.dupe(u8, &sha) });
+    try plan.object.put(util.scratch(), "planSha256", .{ .string = try alloc.dupe(u8, &sha) });
     return plan;
 }
 
@@ -706,21 +706,21 @@ pub const RouteHistory = struct {
             if (!in(&ALLOWED_FIELDS, key)) continue;
             if (in(&BOOL_FIELDS, key)) {
                 if (!util.isBool(val)) return error.Invalid;
-                try out.object.put(key, val);
+                try out.object.put(util.scratch(), key, val);
             } else if (in(&INT_FIELDS, key)) {
                 if (!util.isInt(val)) return error.Invalid;
-                try out.object.put(key, val);
+                try out.object.put(util.scratch(), key, val);
             } else if (in(&LIST_FIELDS, key)) {
                 if (!util.isArr(val) or val.array.items.len > 64) return error.Invalid;
                 for (val.array.items) |x| {
                     if (x != .string or x.string.len == 0) return error.Invalid;
                     if (hasForbidden(x.string)) return error.Invalid;
                 }
-                try out.object.put(key, val);
+                try out.object.put(util.scratch(), key, val);
             } else if (val == .string) {
                 if (val.string.len > 256) return error.Invalid;
                 if (hasForbidden(val.string)) return error.Invalid;
-                try out.object.put(key, val);
+                try out.object.put(util.scratch(), key, val);
             } else return error.Invalid;
         }
         if (util.get(out, "createdAtEpochSeconds") == null or util.get(out, "id") == null) return error.Invalid;
@@ -731,24 +731,23 @@ pub const RouteHistory = struct {
         const safe = try self.safeEntry(entry);
         const line = try util.canonicalAlloc(self.alloc, safe);
         if (line.len + 1 > 4096) return error.Invalid;
-        var f = std.fs.cwd().createFile(self.path, .{ .read = true, .truncate = false, .mode = 0o600 }) catch return error.Io;
+        const f = fs.openAppendNoFollow(self.path, 0o600) catch return error.Io;
         defer f.close();
-        try f.seekFromEnd(0);
         try f.writeAll(line);
         try f.writeAll("\n");
-        std.posix.fsync(f.handle) catch {};
+        try f.sync();
         self.prune();
         return safe;
     }
 
     fn prune(self: *RouteHistory) void {
         const data = fs.readFileAlloc(self.alloc, self.path, 64 * 1024 * 1024) catch return;
-        var lines = std.ArrayList([]const u8).init(self.alloc);
+        var lines = std.array_list.Managed([]const u8).init(self.alloc);
         var it = std.mem.splitScalar(u8, data, '\n');
         while (it.next()) |line| if (line.len > 0) lines.append(line) catch return;
         if (lines.items.len <= self.max_entries) return;
         const start = lines.items.len - self.max_entries;
-        var out = std.ArrayList(u8).init(self.alloc);
+        var out = std.array_list.Managed(u8).init(self.alloc);
         for (lines.items[start..]) |line| {
             out.appendSlice(line) catch return;
             out.append('\n') catch return;
@@ -759,11 +758,11 @@ pub const RouteHistory = struct {
     pub fn read(self: *RouteHistory, limit: usize) ![]util.Value {
         if (!fs.isFileNoFollow(self.path)) return &[_]util.Value{};
         const data = fs.readFileAlloc(self.alloc, self.path, 64 * 1024 * 1024) catch return &[_]util.Value{};
-        var lines = std.ArrayList([]const u8).init(self.alloc);
+        var lines = std.array_list.Managed([]const u8).init(self.alloc);
         var it = std.mem.splitScalar(u8, data, '\n');
         while (it.next()) |line| if (line.len > 0) try lines.append(line);
         const start = if (lines.items.len > limit) lines.items.len - limit else 0;
-        var out = std.ArrayList(util.Value).init(self.alloc);
+        var out = std.array_list.Managed(util.Value).init(self.alloc);
         for (lines.items[start..]) |line| {
             const parsed = util.parse(self.alloc, line) catch continue;
             try out.append(parsed.value);

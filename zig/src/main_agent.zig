@@ -4,6 +4,7 @@ const std = @import("std");
 const lib = @import("lib.zig");
 const util = lib.util;
 const ipc = lib.ipc;
+const auth = lib.auth;
 
 const ALLOWED = [_][]const u8{
     "health",      "metrics",     "mode",        "config",       "register",
@@ -43,10 +44,10 @@ fn sendError(alloc: std.mem.Allocator, fd: std.posix.socket_t, rid: []const u8, 
 }
 
 fn proxy(alloc: std.mem.Allocator, upstream: []const u8, envelope: util.Value) !util.Value {
-    const addr = try std.net.Address.initUnix(upstream);
-    const fd = try std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
-    defer std.posix.close(fd);
-    try std.posix.connect(fd, &addr.any, addr.getOsSockLen());
+    const fd = try ipc.connectUnix(upstream);
+    defer {
+        _ = std.os.linux.close(fd);
+    }
     const body = try util.canonicalAlloc(alloc, envelope);
     const with_nl = try std.fmt.allocPrint(alloc, "{s}\n", .{body});
     ipc.writeFrame(fd, with_nl);
@@ -57,7 +58,9 @@ fn proxy(alloc: std.mem.Allocator, upstream: []const u8, envelope: util.Value) !
 
 fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const agent: *Agent = @ptrCast(@alignCast(ctx));
-    defer std.posix.close(fd);
+    defer {
+        _ = std.os.linux.close(fd);
+    }
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -102,13 +105,16 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     ipc.writeFrame(fd, with_nl);
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    const args = try std.process.argsAlloc(alloc);
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var socket_path: []const u8 = "/run/rill-xray-agent/agent.sock";
     var runtime_socket: []const u8 = "/run/rill-xray-agent/runtime.sock";
-    var allowed = std.ArrayList(u32).init(alloc);
+    var allowed = std.array_list.Managed(u32).init(alloc);
+    var operators = std.array_list.Managed([]const u8).init(alloc);
+    var service_user: []const u8 = auth.DEFAULT_SERVICE_USER;
+    var strict_allowlist = false;
     var allow_open = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -124,15 +130,47 @@ pub fn main() !void {
             i += 1;
             if (i >= args.len) return error.BadUsage;
             try allowed.append(try std.fmt.parseInt(u32, args[i], 10));
+        } else if (util.eql(args[i], "--operator-user") or util.eql(args[i], "--authorized-operator")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            try operators.append(args[i]);
+        } else if (util.eql(args[i], "--service-user")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            service_user = args[i];
+        } else if (util.eql(args[i], "--strict-allowlist")) {
+            strict_allowlist = true;
         } else if (util.eql(args[i], "--allow-open")) {
+            if (!auth.allowOpenPermitted()) {
+                std.debug.print("rill-xray-agent-agent: --allow-open requires {s}=1\n", .{auth.TEST_MODE_ENV});
+                return error.BadUsage;
+            }
             allow_open = true;
         } else return error.BadUsage;
+    }
+    if (allow_open) {
+        const agent = try alloc.create(Agent);
+        agent.* = .{
+            .alloc = alloc,
+            .runtime_socket = try alloc.dupe(u8, runtime_socket),
+            .acl = ipc.AccessControl.init(null),
+        };
+        return ipc.serve(alloc, socket_path, 32, agent, handleConn);
+    }
+    const resolved = try auth.resolve(alloc, .{
+        .explicit = allowed.items,
+        .operators = operators.items,
+        .service_user = service_user,
+        .strict = auth.isAuthoritative(allowed.items.len, operators.items.len, strict_allowlist),
+    });
+    for (resolved.unresolved) |spec| {
+        std.debug.print("rill-xray-agent-agent: unknown operator account {s} (ignored)\n", .{spec});
     }
     const agent = try alloc.create(Agent);
     agent.* = .{
         .alloc = alloc,
         .runtime_socket = try alloc.dupe(u8, runtime_socket),
-        .acl = ipc.AccessControl.init(if (allow_open) null else try allowed.toOwnedSlice()),
+        .acl = ipc.AccessControl.init(resolved.uids),
     };
     try ipc.serve(alloc, socket_path, 32, agent, handleConn);
 }

@@ -2,6 +2,7 @@
 const std = @import("std");
 const lib = @import("lib.zig");
 const util = lib.util;
+const fs = lib.fsutil;
 const policy = lib.policy;
 const audit_mod = lib.audit;
 
@@ -15,14 +16,13 @@ fn fail(alloc: std.mem.Allocator, command: []const u8, code: []const u8, message
     util.putStr(&e, "message", message[0..@min(message.len, 400)]) catch {};
     util.put(&o, "error", e) catch {};
     const body = util.prettyAlloc(alloc, o) catch return std.process.exit(1);
-    const stdout = std.io.getStdOut();
-    stdout.writeAll(body) catch {};
-    stdout.writeAll("\n") catch {};
+    _ = std.os.linux.write(1, body.ptr, body.len);
+    _ = std.os.linux.write(1, "\n", 1);
     std.process.exit(1);
 }
 
 fn username(alloc: std.mem.Allocator, uid: u32) []const u8 {
-    const data = std.fs.cwd().readFileAlloc(alloc, "/etc/passwd", 1024 * 1024) catch return "unknown";
+    const data = fs.readFileAlloc(alloc, "/etc/passwd", 1024 * 1024) catch return "unknown";
     var it = std.mem.splitScalar(u8, data, '\n');
     while (it.next()) |line| {
         if (line.len == 0) continue;
@@ -46,10 +46,10 @@ fn usage() void {
     , .{});
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    const args = try std.process.argsAlloc(alloc);
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var root_dir: []const u8 = policy.DEFAULT_ROOT_DIR;
     var projection: []const u8 = policy.DEFAULT_PROJECTION_PATH;
     var command: []const u8 = "";
@@ -179,7 +179,6 @@ fn policyFailure(alloc: std.mem.Allocator, command: []const u8, err: anyerror) n
 
 fn emit(alloc: std.mem.Allocator, v: util.Value) !void {
     const body = try util.prettyAlloc(alloc, v);
-    const stdout = std.io.getStdOut();
-    try stdout.writeAll(body);
-    try stdout.writeAll("\n");
+    _ = std.os.linux.write(1, body.ptr, body.len);
+    _ = std.os.linux.write(1, "\n", 1);
 }

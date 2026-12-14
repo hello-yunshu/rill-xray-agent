@@ -91,7 +91,7 @@ pub const ClosedLedger = struct {
         capability: ?[]const u8,
         model_generation: ?i64,
     ) !void {
-        if (std.posix.getenv("RILL_LEDGER_IO_ERROR")) |v| {
+        if (util.getenv("RILL_LEDGER_IO_ERROR")) |v| {
             if (util.eql(v, "1")) return StateError.LedgerFull;
         }
         const p = try self.pathFor(decision_id_hash);
@@ -146,7 +146,7 @@ pub const ClosedLedger = struct {
     pub fn entries(self: *ClosedLedger) !util.Value {
         var out = util.objAlloc(self.alloc);
         const names = fs.listNames(self.alloc, self.root) catch return out;
-        var sorted = std.ArrayList([]const u8).init(self.alloc);
+        var sorted = std.array_list.Managed([]const u8).init(self.alloc);
         for (names) |n| if (util.endsWith(n, ".json") and !util.startsWith(n, ".")) try sorted.append(n);
         std.mem.sort([]const u8, sorted.items, {}, struct {
             fn lt(_: void, a: []const u8, b: []const u8) bool {
@@ -163,7 +163,7 @@ pub const ClosedLedger = struct {
             var e = util.objAlloc(self.alloc);
             try util.put(&e, "payloadHash", util.get(v, "payloadHash") orelse .null);
             try util.put(&e, "closedAtEpochSeconds", util.get(v, "closedAtEpochSeconds") orelse .null);
-            try out.object.put(did, e);
+            try out.object.put(util.scratch(), did, e);
         }
         return out;
     }
@@ -235,35 +235,35 @@ pub const RuntimeState = struct {
             }
             // Preserve the pre-ledger 'closed' mirror for migration.
             if (util.get(old, "closed")) |closed| {
-                if (util.isObj(closed) and closed.object.count() > 0) try m.object.put("closed", closed);
+                if (util.isObj(closed) and closed.object.count() > 0) try m.object.put(util.scratch(), "closed", closed);
             }
-            try m.object.put("routeStage", .{ .string = "observe" });
-            try m.object.put("routeAssistEnabled", .{ .bool = false });
-            try m.object.put("boundedAutoAllowed", .{ .bool = false });
+            try m.object.put(util.scratch(), "routeStage", .{ .string = "observe" });
+            try m.object.put(util.scratch(), "routeAssistEnabled", .{ .bool = false });
+            try m.object.put(util.scratch(), "boundedAutoAllowed", .{ .bool = false });
             v = m;
             dirty = true;
         }
         if (util.getStr(v, "routeStage")) |stage| {
             if (!util.eql(stage, "observe") and !util.eql(stage, "assist") and !util.eql(stage, "auto")) {
-                try v.object.put("routeStage", .{ .string = "observe" });
+                try v.object.put(util.scratch(), "routeStage", .{ .string = "observe" });
                 dirty = true;
             }
         } else {
-            try v.object.put("routeStage", .{ .string = "observe" });
+            try v.object.put(util.scratch(), "routeStage", .{ .string = "observe" });
             dirty = true;
         }
         if (v.object.getPtr("autoConfirmedAtEpochSeconds") == null) {
-            try v.object.put("autoConfirmedAtEpochSeconds", .null);
+            try v.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
             dirty = true;
         } else if (util.get(v, "autoConfirmedAtEpochSeconds")) |x| {
             if (x != .null and !util.isInt(x)) {
-                try v.object.put("autoConfirmedAtEpochSeconds", .null);
+                try v.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
                 dirty = true;
             }
         }
         if ((util.getBool(v, "routeAssistEnabled") orelse false) or (util.getBool(v, "boundedAutoAllowed") orelse false)) {
-            try v.object.put("routeAssistEnabled", .{ .bool = false });
-            try v.object.put("boundedAutoAllowed", .{ .bool = false });
+            try v.object.put(util.scratch(), "routeAssistEnabled", .{ .bool = false });
+            try v.object.put(util.scratch(), "boundedAutoAllowed", .{ .bool = false });
             dirty = true;
         }
         if (dirty) try self.save(v);
@@ -336,9 +336,9 @@ test "ledger idempotent put" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const root = try tmp.dir.realpathAlloc(a, ".");
+    var tmp = util.TestTmp.init("tmp") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
     var ledger = try ClosedLedger.init(a, root, 0, 0);
     const h = util.digestHex(a, .{ .string = "d1" }) catch unreachable;
     try ledger.putHashed(&h, "ih", "ph", 1, null, null);

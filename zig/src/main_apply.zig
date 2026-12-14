@@ -23,13 +23,13 @@ fn usage() void {
 /// the path explicitly with RILL_MANAGED_CONFIG or --managed-config, so the
 /// binary stays identity-clean and fails closed when neither is provided.
 fn managedConfigFromEnv() []const u8 {
-    return std.posix.getenv("RILL_MANAGED_CONFIG") orelse "";
+    return util.getenv("RILL_MANAGED_CONFIG") orelse "";
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    const args = try std.process.argsAlloc(alloc);
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cfg = apply_mod.Config{
         .state_root = "/var/lib/rill-xray-agent-runtime",
         .txn_root = "/var/lib/rill-xray-agent-root/transactions",
@@ -43,7 +43,7 @@ pub fn main() !void {
         .allowed_producer_uids = &.{},
         .euid = std.os.linux.geteuid(),
     };
-    var uids = std.ArrayList(u32).init(alloc);
+    var uids = std.array_list.Managed(u32).init(alloc);
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const k = args[i];
@@ -88,6 +88,27 @@ pub fn main() !void {
             return error.BadUsage;
         }
     }
+    // The native executor does not implement host mutation yet: it validates
+    // and quarantines. It MUST NOT be installed as the production
+    // rill-xray-agent-apply.service (that is the Python route_executor, which
+    // performs the real RootTransaction apply). Without an explicit
+    // experimental opt-in this binary refuses to run at all and leaves the
+    // spool claim untouched for the production executor.
+    if (!experimentalAllowed()) {
+        var o = util.objAlloc(alloc);
+        try util.putInt(&o, "schemaVersion", 1);
+        try util.putStr(&o, "status", "not-a-production-executor");
+        try util.put(&o, "recommendationId", .null);
+        try util.put(&o, "configurationGeneration", .null);
+        try util.put(&o, "planSha256", .null);
+        try util.put(&o, "sourceConfigSha256", .null);
+        var b = util.arrAlloc(alloc);
+        try util.append(&b, .{ .string = "native_executor_experimental" });
+        try util.put(&o, "blockedBy", b);
+        try util.putInt(&o, "committedAtEpochSeconds", util.nowSeconds());
+        try emit(alloc, o);
+        std.process.exit(78); // EX_CONFIG
+    }
     try uids.append(cfg.euid);
     cfg.allowed_producer_uids = uids.items;
     const result = apply_mod.run(alloc, cfg) catch |err| {
@@ -108,9 +129,13 @@ pub fn main() !void {
     try emit(alloc, result);
 }
 
+fn experimentalAllowed() bool {
+    const v = util.getenv("RILL_NATIVE_APPLY_EXPERIMENTAL") orelse return false;
+    return util.eql(v, "1");
+}
+
 fn emit(alloc: std.mem.Allocator, v: util.Value) !void {
     const body = try util.pyJsonDumps(alloc, v);
-    const stdout = std.io.getStdOut();
-    try stdout.writeAll(body);
-    try stdout.writeAll("\n");
+    _ = std.os.linux.write(1, body.ptr, body.len);
+    _ = std.os.linux.write(1, "\n", 1);
 }

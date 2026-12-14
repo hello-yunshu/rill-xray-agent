@@ -4,9 +4,10 @@ const lib = @import("lib.zig");
 const util = lib.util;
 const fs = lib.fsutil;
 const ipc = lib.ipc;
+const auth = lib.auth;
 const svc = lib.runtime_service;
 
-fn onSignal(_: c_int) callconv(.c) void {
+fn onSignal(_: std.posix.SIG) callconv(.c) void {
     ipc.requestStop();
 }
 
@@ -26,7 +27,9 @@ fn sendError(fd: std.posix.socket_t, rid: []const u8, code: []const u8, message:
 
 fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const service: *svc.RuntimeService = @ptrCast(@alignCast(ctx));
-    defer std.posix.close(fd);
+    defer {
+        _ = std.os.linux.close(fd);
+    }
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -75,8 +78,11 @@ fn usage() void {
         \\  --ledger-max-bytes N
         \\  --replay-protection-seconds N (default 21600)
         \\  --default-uid UID
-        \\  --allowed-uid UID (repeatable)
-        \\  --allow-open (tests only)
+        \\  --allowed-uid UID (repeatable; adds to the production allowlist)
+        \\  --operator-user NAME|UID (repeatable; extra authorized operator)
+        \\  --service-user NAME (default rill-xray-agent)
+        \\  --strict-allowlist (use only the configured uids; empty denies all)
+        \\  --allow-open (tests only; requires RILL_ALLOW_OPEN_TESTS=1)
         \\  --observation-path PATH --timeline-dir DIR --topology-path PATH
         \\  --release-capabilities PATH --apply-spool-dir DIR
         \\  --root-policy-projection PATH --rillml-root DIR
@@ -84,17 +90,20 @@ fn usage() void {
     , .{});
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    const args = try std.process.argsAlloc(alloc);
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cfg = svc.Config{ .state_root = "/var/lib/rill-xray-agent-runtime", .txn_root = "/var/lib/rill-xray-agent-root/transactions" };
-    var allowed = std.ArrayList(u32).init(alloc);
+    var allowed = std.array_list.Managed(u32).init(alloc);
+    var operators = std.array_list.Managed([]const u8).init(alloc);
+    var service_user: []const u8 = auth.DEFAULT_SERVICE_USER;
+    var strict_allowlist = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const k = args[i];
         const need = struct {
-            fn v(argv: [][:0]u8, idx: *usize) ![]const u8 {
+            fn v(argv: []const [:0]const u8, idx: *usize) ![]const u8 {
                 if (idx.* + 1 >= argv.len) return error.BadUsage;
                 idx.* += 1;
                 return argv[idx.*];
@@ -110,7 +119,19 @@ pub fn main() !void {
         else if (util.eql(k, "--replay-protection-seconds")) cfg.replay_protection_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--default-uid")) cfg.default_uid = try std.fmt.parseInt(u32, try need(args, &i), 10)
         else if (util.eql(k, "--allowed-uid")) try allowed.append(try std.fmt.parseInt(u32, try need(args, &i), 10))
-        else if (util.eql(k, "--allow-open")) cfg.allow_open = true
+        else if (util.eql(k, "--operator-user") or util.eql(k, "--authorized-operator")) try operators.append(try need(args, &i))
+        else if (util.eql(k, "--service-user")) service_user = try need(args, &i)
+        else if (util.eql(k, "--strict-allowlist")) strict_allowlist = true
+        else if (util.eql(k, "--allow-open")) {
+            // Never a production fix for a broken allowlist: an explicit
+            // test-mode environment is required, otherwise the daemon refuses
+            // to start rather than silently serving every local user.
+            if (!auth.allowOpenPermitted()) {
+                std.debug.print("rill-xray-agent-runtime: --allow-open requires {s}=1\n", .{auth.TEST_MODE_ENV});
+                return error.BadUsage;
+            }
+            cfg.allow_open = true;
+        }
         else if (util.eql(k, "--observation-path")) cfg.observation_path = try need(args, &i)
         else if (util.eql(k, "--timeline-dir")) cfg.timeline_dir = try need(args, &i)
         else if (util.eql(k, "--topology-path")) cfg.topology_path = try need(args, &i)
@@ -125,8 +146,37 @@ pub fn main() !void {
             return error.BadUsage;
         }
     }
-    cfg.allowed_uids = allowed.items;
+    // Production ACL: dynamic identities (root, daemon account, service
+    // account) plus explicitly authorized operators. `--strict-allowlist`
+    // makes the configured set authoritative, including an empty set that
+    // denies every peer.
+    const resolved = try auth.resolve(alloc, .{
+        .explicit = allowed.items,
+        .operators = operators.items,
+        .service_user = service_user,
+        .strict = auth.isAuthoritative(allowed.items.len, operators.items.len, strict_allowlist),
+    });
+    for (resolved.unresolved) |spec| {
+        std.debug.print("rill-xray-agent-runtime: unknown operator account {s} (ignored)\n", .{spec});
+    }
+    cfg.allowed_uids = resolved.uids;
+    if (cfg.default_uid) |u| {
+        // The configured default uid is an authorized operator too; resolve()
+        // already merged explicit uids, so only append a distinct default.
+        var extra = std.array_list.Managed(u32).init(alloc);
+        try extra.appendSlice(resolved.uids);
+        var seen = false;
+        for (resolved.uids) |x| if (x == u) {
+            seen = true;
+        };
+        if (!seen) {
+            try extra.append(u);
+            cfg.allowed_uids = try extra.toOwnedSlice();
+        }
+    }
+    std.debug.print("rill-xray-agent-runtime: peer allowlist={any}{s}\n", .{ cfg.allowed_uids, if (resolved.strict) " (authoritative)" else " (production)" });
     const service = try svc.RuntimeService.init(alloc, cfg);
+
     var act = std.posix.Sigaction{
         .handler = .{ .handler = onSignal },
         .mask = std.mem.zeroes(std.posix.sigset_t),

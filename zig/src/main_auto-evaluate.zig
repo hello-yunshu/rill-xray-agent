@@ -12,15 +12,14 @@ const DEFAULT_LOCK = "/run/rill-xray-agent/auto-evaluate.lock";
 
 fn printPretty(v: util.Value, alloc: std.mem.Allocator) !void {
     const body = try util.prettyAlloc(alloc, v);
-    const stdout = std.io.getStdOut();
-    try stdout.writeAll(body);
-    try stdout.writeAll("\n");
+    _ = std.os.linux.write(1, body.ptr, body.len);
+    _ = std.os.linux.write(1, "\n", 1);
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
-    const args = try std.process.argsAlloc(alloc);
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var socket_path: []const u8 = DEFAULT_SOCKET;
     var lock_path: []const u8 = DEFAULT_LOCK;
     var i: usize = 1;
@@ -41,16 +40,10 @@ pub fn main() !void {
     if (lock == null) return; // another auto-evaluate is in flight
     defer lock.?.release();
 
-    const addr = std.net.Address.initUnix(socket_path) catch {
+    const fd = ipc.connectUnix(socket_path) catch {
         return printUnavailable(alloc, "runtime unavailable");
     };
-    const fd = std.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0) catch {
-        return printUnavailable(alloc, "runtime unavailable");
-    };
-    defer std.posix.close(fd);
-    std.posix.connect(fd, &addr.any, addr.getOsSockLen()) catch {
-        return printUnavailable(alloc, "runtime unavailable");
-    };
+    defer _ = std.os.linux.close(fd);
     var env = util.objAlloc(alloc);
     try util.putInt(&env, "schemaVersion", 3);
     try util.putStr(&env, "requestId", try uuid4(alloc));
@@ -82,7 +75,7 @@ fn printUnavailable(alloc: std.mem.Allocator, message: []const u8) !void {
 
 fn uuid4(alloc: std.mem.Allocator) ![]u8 {
     var bytes: [16]u8 = undefined;
-    std.crypto.random.bytes(&bytes);
+    util.randomBytes(&bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     const hex = "0123456789abcdef";

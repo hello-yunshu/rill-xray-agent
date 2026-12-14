@@ -14,6 +14,7 @@ const policy = @import("policy.zig");
 const payload = @import("payload.zig");
 const route = @import("route.zig");
 const doctor_mod = @import("doctor.zig");
+const rillml = @import("rillml.zig");
 
 pub const Allocator = std.mem.Allocator;
 
@@ -90,6 +91,19 @@ pub const RuntimeService = struct {
     recovery_required: bool,
     last_code: []const u8 = "",
 
+    /// Allocator for anything owned by the request currently being served
+    /// (the worker's arena), falling back to the process allocator outside a
+    /// request. See util.scratch.
+    fn reqAlloc(self: *RuntimeService) Allocator {
+        _ = self;
+        return util.scratch();
+    }
+
+    /// The service object itself is the owner of every long-lived reference
+    /// (audit log, operation WAL, closed ledger). It is allocated first and
+    /// never copied, so `&self.state.ledger` stays valid for the whole process
+    /// lifetime (a copy of a stack-local RuntimeState left the WAL pointing at
+    /// a dead frame).
     pub fn init(alloc: Allocator, cfg: Config) !*RuntimeService {
         try fs.mkdirp(cfg.state_root);
         const self = try alloc.create(RuntimeService);
@@ -97,7 +111,9 @@ pub const RuntimeService = struct {
         const ledger_dir = try joinPath(alloc, cfg.state_root, "closed-ledger");
         const audit_dir = try joinPath(alloc, cfg.state_root, "audit");
         const ops_dir = try joinPath(alloc, cfg.state_root, "operations");
-        var rt_state = try state_mod.RuntimeState.init(
+        self.alloc = alloc;
+        self.cfg = cfg;
+        self.state = try state_mod.RuntimeState.init(
             alloc,
             state_path,
             cfg.max_completed,
@@ -106,19 +122,19 @@ pub const RuntimeService = struct {
             cfg.ledger_max_bytes orelse 0,
             cfg.replay_protection_seconds,
         );
-        const audit = try audit_mod.AuditLog.initLazy(alloc, audit_dir);
-        var ops = try op_mod.OperationLog.init(alloc, ops_dir, audit, &rt_state.ledger);
-        const ops_report = try ops.recover();
-        const observation_path = cfg.observation_path orelse (std.posix.getenv("RILL_OBSERVATION_PATH") orelse "/var/lib/rill-xray-agent-xray/status/xray-observation.json");
-        const timeline_dir = cfg.timeline_dir orelse (std.posix.getenv("RILL_TIMELINE_DIR") orelse "/var/lib/rill-xray-agent-xray/history");
-        const topology_path = cfg.topology_path orelse (std.posix.getenv("RILL_TOPOLOGY_PATH") orelse "/var/lib/rill-xray-agent-xray/status/route-topology.json");
-        const projection_path = cfg.root_policy_projection_path orelse (std.posix.getenv("RILL_ROOT_POLICY_PROJECTION") orelse policy.DEFAULT_PROJECTION_PATH);
-        const rillml_root = cfg.rillml_root orelse (std.posix.getenv("RILLML_ROOT") orelse "/var/lib/rill-xray-agent-rillml");
+        self.audit = try audit_mod.AuditLog.initLazy(alloc, audit_dir);
+        self.ops = try op_mod.OperationLog.init(alloc, ops_dir, self.audit, &self.state.ledger);
+        const ops_report = try self.ops.recover();
+        const observation_path = cfg.observation_path orelse (util.getenv("RILL_OBSERVATION_PATH") orelse "/var/lib/rill-xray-agent-xray/status/xray-observation.json");
+        const timeline_dir = cfg.timeline_dir orelse (util.getenv("RILL_TIMELINE_DIR") orelse "/var/lib/rill-xray-agent-xray/history");
+        const topology_path = cfg.topology_path orelse (util.getenv("RILL_TOPOLOGY_PATH") orelse "/var/lib/rill-xray-agent-xray/status/route-topology.json");
+        const projection_path = cfg.root_policy_projection_path orelse (util.getenv("RILL_ROOT_POLICY_PROJECTION") orelse policy.DEFAULT_PROJECTION_PATH);
+        const rillml_root = cfg.rillml_root orelse (util.getenv("RILLML_ROOT") orelse "/var/lib/rill-xray-agent-rillml");
         const auto_path = cfg.auto_policy_path orelse try joinPath(alloc, cfg.state_root, "auto-policy.json");
         const history_path = cfg.route_history_path orelse try joinPath(alloc, cfg.state_root, "route-history.jsonl");
-        const spool = cfg.apply_spool_dir orelse (std.posix.getenv("RILL_APPLY_SPOOL_DIR") orelse "/var/spool/rill-xray-agent-apply");
+        const spool = cfg.apply_spool_dir orelse (util.getenv("RILL_APPLY_SPOOL_DIR") orelse "/var/spool/rill-xray-agent-apply");
 
-        var allowed_list = std.ArrayList(u32).init(alloc);
+        var allowed_list = std.array_list.Managed(u32).init(alloc);
         try allowed_list.appendSlice(cfg.allowed_uids);
         if (cfg.default_uid) |u| try allowed_list.append(u);
         const acl = ipc.AccessControl.init(if (cfg.allow_open) null else try allowed_list.toOwnedSlice());
@@ -131,36 +147,30 @@ pub const RuntimeService = struct {
         const queue = try alloc.create(ipc.BoundedQueue);
         queue.* = ipc.BoundedQueue.init(cfg.max_concurrency);
 
-        self.* = .{
-            .alloc = alloc,
-            .cfg = cfg,
-            .state = rt_state,
-            .audit = audit,
-            .ops = ops,
-            .events = journal_mod.EventJournal.init(alloc, timeline_dir),
-            .release = try policy.ReleaseCapabilities.load(alloc, cfg.release_capabilities_path),
-            .auto = try policy.AutoPolicy.load(alloc, auto_path, .{}, null),
-            .history = try route.RouteHistory.init(alloc, history_path),
-            .acl = acl,
-            .queue = queue,
-            .access_log = try joinPath(alloc, cfg.state_root, "access-log.jsonl"),
-            .observation_path = try alloc.dupe(u8, observation_path),
-            .timeline_dir = try alloc.dupe(u8, timeline_dir),
-            .topology_path = try alloc.dupe(u8, topology_path),
-            .apply_spool_dir = try alloc.dupe(u8, spool),
-            .root_projection_path = try alloc.dupe(u8, projection_path),
-            .rillml_root = try alloc.dupe(u8, rillml_root),
-            .delivery_file = try std.fmt.allocPrint(alloc, "{s}/delivery/route-delivery.json", .{cfg.state_root}),
-            .ops_report = ops_report,
-            .recovery_required = recovery_required,
-        };
+        self.events = journal_mod.EventJournal.init(alloc, timeline_dir);
+        self.release = try policy.ReleaseCapabilities.load(alloc, cfg.release_capabilities_path);
+        self.auto = try policy.AutoPolicy.load(alloc, auto_path, .{}, null);
+        self.history = try route.RouteHistory.init(alloc, history_path);
+        self.acl = acl;
+        self.queue = queue;
+        self.access_log = try joinPath(alloc, cfg.state_root, "access-log.jsonl");
+        self.observation_path = try alloc.dupe(u8, observation_path);
+        self.timeline_dir = try alloc.dupe(u8, timeline_dir);
+        self.topology_path = try alloc.dupe(u8, topology_path);
+        self.apply_spool_dir = try alloc.dupe(u8, spool);
+        self.root_projection_path = try alloc.dupe(u8, projection_path);
+        self.rillml_root = try alloc.dupe(u8, rillml_root);
+        self.delivery_file = try std.fmt.allocPrint(alloc, "{s}/delivery/route-delivery.json", .{cfg.state_root});
+        self.ops_report = ops_report;
+        self.recovery_required = recovery_required;
+        self.last_code = "";
         return self;
     }
 
     // ------------------------------------------------------------ envelopes
 
     fn envelopeOk(self: *RuntimeService, rid: []const u8, result: util.Value) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "schemaVersion", 3);
         try util.putStr(&o, "requestId", rid);
         try util.putBool(&o, "ok", true);
@@ -169,11 +179,11 @@ pub const RuntimeService = struct {
     }
 
     fn envelopeErr(self: *RuntimeService, rid: []const u8, diag: Diag) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "schemaVersion", 3);
         try util.putStr(&o, "requestId", rid);
         try util.putBool(&o, "ok", false);
-        var e = util.objAlloc(self.alloc);
+        var e = util.objAlloc(self.reqAlloc());
         try util.putStr(&e, "code", diag.code);
         try util.putStr(&e, "message", truncate(diag.message, 512));
         try util.put(&o, "error", e);
@@ -185,12 +195,14 @@ pub const RuntimeService = struct {
     /// slices (mode strings, decision ids, parsed route inputs). Freeing it
     /// inside handle() leaves the response pointing at freed memory.
     pub fn handle(self: *RuntimeService, arena: *std.heap.ArenaAllocator, envelope: util.Value, peer_uid: ?u32) !util.Value {
+        const previous = util.setScratch(arena.allocator());
+        defer _ = util.setScratch(previous);
         var diag = Diag{};
         const rid = blk: {
             if (util.getStr(envelope, "requestId")) |r| {
                 if (r.len > 0) break :blk r;
             }
-            break :blk try uuid4(self.alloc);
+            break :blk try uuid4(self.reqAlloc());
         };
         const result = self.dispatch(envelope, peer_uid, &diag, arena) catch |err| {
             if (err != error.ServiceFailure and diag.message.len == 0) {
@@ -252,7 +264,7 @@ pub const RuntimeService = struct {
     // ------------------------------------------------------------ operations
 
     fn execValue(self: *RuntimeService, r: op_mod.ExecResult) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         if (r.operation_id) |id| try util.putStr(&o, "operationId", id) else try util.put(&o, "operationId", .null);
         try util.put(&o, "result", r.result);
         if (r.audit_event_hash) |h| try util.putStr(&o, "auditEventHash", h) else try util.put(&o, "auditEventHash", .null);
@@ -313,7 +325,7 @@ pub const RuntimeService = struct {
         try util.put(&entry, "identity", ident);
         try util.put(&entry, "rootResult", .null);
         try util.putInt(&entry, "registeredAtEpochSeconds", util.nowSeconds());
-        try pending.put(try svc.alloc.dupe(u8, ctx.decision_id), entry);
+        try pending.put(svc.reqAlloc(), try svc.alloc.dupe(u8, ctx.decision_id), entry);
         return txResult(svc, .{ .string = "registered" });
     }
 
@@ -325,8 +337,8 @@ pub const RuntimeService = struct {
 
     fn registerDecision(self: *RuntimeService, decision_id: []const u8, capability: []const u8, generation: i64, created: i64, actor: []const u8, diag: *Diag) !util.Value {
         var ctx = RegisterCtx{ .svc = self, .decision_id = decision_id, .capability = capability, .generation = generation, .created = created, .diag = diag };
-        var details = util.objAlloc(self.alloc);
-        try util.putStr(&details, "decisionId", try self.alloc.dupe(u8, decision_id));
+        var details = util.objAlloc(self.reqAlloc());
+        try util.putStr(&details, "decisionId", try self.reqAlloc().dupe(u8, decision_id));
         const r = self.execute("register", txRegister, &ctx, "decision.registered", details, actor) catch |err| {
             if (err == error.OperationError and diag.message.len > 0) return error.ServiceFailure;
             return err;
@@ -339,7 +351,7 @@ pub const RuntimeService = struct {
         const cap = util.getStr(body, "capability") orelse return fail(diag, "contractViolation", "missing capability");
         const gen = util.getInt(body, "modelGeneration") orelse return fail(diag, "contractViolation", "missing modelGeneration");
         const created = util.getInt(body, "createdAtEpochSeconds") orelse return fail(diag, "contractViolation", "missing createdAtEpochSeconds");
-        return self.registerDecision(did, cap, gen, created, try actorId(self.alloc, uid), diag);
+        return self.registerDecision(did, cap, gen, created, try actorId(self.reqAlloc(), uid), diag);
     }
 
     const RootResultCtx = struct {
@@ -366,19 +378,19 @@ pub const RuntimeService = struct {
                 return error.TxAbort;
             }
         }
-        try p.object.put("rootResult", ctx.projection);
+        try p.object.put(util.scratch(), "rootResult", ctx.projection);
         return txResult(svc, .{ .string = "committed" });
     }
 
     fn methodRootResult(self: *RuntimeService, body: util.Value, diag: *Diag) !util.Value {
         const did = util.getStr(body, "decisionId") orelse return fail(diag, "contractViolation", "missing decisionId");
         const raw = util.get(body, "result") orelse return fail(diag, "rootResultViolation", "missing result");
-        const projection = payload.sanitizeRootResult(self.alloc, raw) catch |err| {
+        const projection = payload.sanitizeRootResult(self.reqAlloc(), raw) catch |err| {
             return fail(diag, "rootResultViolation", rootResultMessage(err));
         };
         var ctx = RootResultCtx{ .svc = self, .did = did, .projection = projection, .diag = diag };
-        var details = util.objAlloc(self.alloc);
-        try util.putStr(&details, "decisionId", try self.alloc.dupe(u8, did));
+        var details = util.objAlloc(self.reqAlloc());
+        try util.putStr(&details, "decisionId", try self.reqAlloc().dupe(u8, did));
         const r = self.execute("rootResult", txRootResult, &ctx, "decision.root_result", details, "runtime") catch |err| {
             if (err == error.OperationError and diag.message.len > 0) return error.ServiceFailure;
             return err;
@@ -432,9 +444,9 @@ pub const RuntimeService = struct {
         }
         var canonical = util.objAlloc(svc.alloc);
         var bit = ctx.body.object.iterator();
-        while (bit.next()) |be| try canonical.object.put(be.key_ptr.*, be.value_ptr.*);
-        try canonical.object.put("capability", .{ .string = capability });
-        try canonical.object.put("modelGeneration", .{ .integer = generation });
+        while (bit.next()) |be| try canonical.object.put(util.scratch(), be.key_ptr.*, be.value_ptr.*);
+        try canonical.object.put(util.scratch(), "capability", .{ .string = capability });
+        try canonical.object.put(util.scratch(), "modelGeneration", .{ .integer = generation });
         const psha = try util.digestHex(svc.alloc, canonical);
         if (comp) |cv| {
             const existing = util.getStr(cv, "payloadSha256") orelse "";
@@ -490,11 +502,11 @@ pub const RuntimeService = struct {
         try util.put(&entry, "payloadMeta", payload_meta);
         try util.putStr(&entry, "payloadSha256", try svc.alloc.dupe(u8, &psha));
         try util.putInt(&entry, "acceptedAtEpochSeconds", util.nowSeconds());
-        try completed.put(try svc.alloc.dupe(u8, did), entry);
+        try completed.put(svc.reqAlloc(), try svc.alloc.dupe(u8, did), entry);
         _ = pending.orderedRemove(did);
         var mutations = util.arrAlloc(svc.alloc);
         while (completed.count() > @as(usize, @intCast(svc.state.max_completed))) {
-            var keys = std.ArrayList([]const u8).init(svc.alloc);
+            var keys = std.array_list.Managed([]const u8).init(svc.alloc);
             var kit = completed.iterator();
             while (kit.next()) |ke| try keys.append(ke.key_ptr.*);
             std.mem.sort([]const u8, keys.items, {}, struct {
@@ -529,8 +541,8 @@ pub const RuntimeService = struct {
     fn methodFeedback(self: *RuntimeService, body: util.Value, diag: *Diag) !util.Value {
         const did = util.getStr(body, "decisionId") orelse return fail(diag, "contractViolation", "missing decisionId");
         var ctx = FeedbackCtx{ .svc = self, .body = body, .diag = diag };
-        var details = util.objAlloc(self.alloc);
-        try util.putStr(&details, "decisionId", try self.alloc.dupe(u8, did));
+        var details = util.objAlloc(self.reqAlloc());
+        try util.putStr(&details, "decisionId", try self.reqAlloc().dupe(u8, did));
         const r = self.execute("feedback", txFeedback, &ctx, "decision.feedback", details, "runtime") catch |err| {
             if (err == error.OperationError and diag.message.len > 0) return error.ServiceFailure;
             return err;
@@ -551,9 +563,9 @@ pub const RuntimeService = struct {
         const txMode = struct {
             fn tx(c: ?*anyopaque, s: *util.Value) anyerror!op_mod.TxOutcome {
                 const ctx: *ModeCtx = @ptrCast(@alignCast(c.?));
-                try s.object.put("mode", .{ .string = ctx.mode });
-                try s.object.put("routeAssistEnabled", .{ .bool = false });
-                try s.object.put("boundedAutoAllowed", .{ .bool = false });
+                try s.object.put(util.scratch(), "mode", .{ .string = ctx.mode });
+                try s.object.put(util.scratch(), "routeAssistEnabled", .{ .bool = false });
+                try s.object.put(util.scratch(), "boundedAutoAllowed", .{ .bool = false });
                 var r = util.objAlloc(ctx.svc.alloc);
                 try util.putStr(&r, "mode", ctx.mode);
                 try util.put(&r, "routeStage", util.get(s.*, "routeStage") orelse .{ .string = "observe" });
@@ -561,9 +573,9 @@ pub const RuntimeService = struct {
             }
         }.tx;
         var ctx = ModeCtx{ .svc = self, .mode = mode };
-        var details = util.objAlloc(self.alloc);
+        var details = util.objAlloc(self.reqAlloc());
         try util.putStr(&details, "mode", mode);
-        const r = try self.execute("mode", txMode, &ctx, "runtime.mode.changed", details, try actorId(self.alloc, uid));
+        const r = try self.execute("mode", txMode, &ctx, "runtime.mode.changed", details, try actorId(self.reqAlloc(), uid));
         return self.execValue(r);
     }
 
@@ -571,7 +583,7 @@ pub const RuntimeService = struct {
         const s = try self.state.load();
         const status = try self.routeStatusWith(s);
         const effective = try self.effectiveRoute(status);
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.put(&o, "mode", util.get(s, "mode") orelse .null);
         try util.put(&o, "routeStage", util.get(s, "routeStage") orelse .{ .string = "observe" });
         try util.put(&o, "routeAssistEnabled", effective.object.get("routeAssistEnabled").?);
@@ -582,7 +594,7 @@ pub const RuntimeService = struct {
 
     fn methodInspect(self: *RuntimeService, body: util.Value) !util.Value {
         var s = try self.state.load();
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         const did = util.getStr(body, "decisionId");
         if (did == null) {
             // Python: s['pending'].get(None) -> None for every projection.
@@ -604,20 +616,20 @@ pub const RuntimeService = struct {
         var limit = util.getInt(body, "limit") orelse 50;
         if (limit < 1) limit = 1;
         if (limit > 200) limit = 200;
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         if (!fs.isDirNoFollow(self.timeline_dir)) {
             try util.putBool(&o, "available", false);
             try util.putStr(&o, "integrity", "missing");
-            try util.put(&o, "events", util.arrAlloc(self.alloc));
+            try util.put(&o, "events", util.arrAlloc(self.reqAlloc()));
             return o;
         }
         const events = self.events.read(@intCast(limit)) catch {
             try util.putBool(&o, "available", false);
             try util.putStr(&o, "integrity", "corrupt");
-            try util.put(&o, "events", util.arrAlloc(self.alloc));
+            try util.put(&o, "events", util.arrAlloc(self.reqAlloc()));
             return o;
         };
-        var projected = util.arrAlloc(self.alloc);
+        var projected = util.arrAlloc(self.reqAlloc());
         for (events) |ev| try util.append(&projected, try self.projectEvent(ev));
         try util.putBool(&o, "available", true);
         try util.putStr(&o, "integrity", "valid");
@@ -626,13 +638,13 @@ pub const RuntimeService = struct {
     }
 
     fn projectEvent(self: *RuntimeService, e: util.Value) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.put(&o, "sequence", util.get(e, "sequence") orelse .null);
         try util.put(&o, "eventId", util.get(e, "eventId") orelse .null);
         try util.put(&o, "eventType", util.get(e, "eventType") orelse .null);
         try util.put(&o, "component", util.get(e, "component") orelse .null);
         try util.put(&o, "capturedAtEpochSeconds", util.get(e, "capturedAtEpochSeconds") orelse .null);
-        const facts = util.get(e, "facts") orelse util.objAlloc(self.alloc);
+        const facts = util.get(e, "facts") orelse util.objAlloc(self.reqAlloc());
         try util.put(&o, "facts", facts);
         return o;
     }
@@ -641,7 +653,7 @@ pub const RuntimeService = struct {
         _ = arena;
         if (!self.acl.writePermitted(uid)) return fail(diag, "contractViolation", "diagnose requires privileged peer");
         const obs = try self.readObservation();
-        var recent = util.arrAlloc(self.alloc);
+        var recent = util.arrAlloc(self.reqAlloc());
         var timeline_status: []const u8 = "missing";
         if (fs.isDirNoFollow(self.timeline_dir)) {
             const evs = self.events.read(MAX_DIAGNOSE_TIMELINE_EVENTS) catch {
@@ -656,7 +668,7 @@ pub const RuntimeService = struct {
 
     fn diagnoseWith(self: *RuntimeService, obs: ?util.Value, recent: util.Value, timeline_status: []const u8, uid: ?u32, diag: *Diag) !util.Value {
         const health_v = try self.healthStatus();
-        var doc = doctor_mod.Doctor.init(self.alloc, obs, recent, health_v, util.nowSeconds(), timeline_status);
+        var doc = doctor_mod.Doctor.init(self.reqAlloc(), obs, recent, health_v, util.nowSeconds(), timeline_status);
         const result = try doc.diagnose();
         const did = util.getStr(result, "diagnosisId") orelse return fail(diag, "doctorError", "diagnosis id missing");
         const gen = util.getInt(result, "engineGeneration") orelse 0;
@@ -664,7 +676,7 @@ pub const RuntimeService = struct {
         if (util.get(result, "evidence")) |ev| {
             evidence_epoch = util.getInt(ev, "observationCapturedAtEpochSeconds") orelse 0;
         }
-        _ = self.registerDecision(did, "doctor", gen, evidence_epoch, try actorId(self.alloc, uid), diag) catch |err| {
+        _ = self.registerDecision(did, "doctor", gen, evidence_epoch, try actorId(self.reqAlloc(), uid), diag) catch |err| {
             return err;
         };
         return result;
@@ -681,20 +693,20 @@ pub const RuntimeService = struct {
         const tx = struct {
             fn run(c: ?*anyopaque, s: *util.Value) anyerror!op_mod.TxOutcome {
                 const ctx: *Ctx = @ptrCast(@alignCast(c.?));
-                try s.object.put("routeStage", .{ .string = ctx.stage });
-                if (util.eql(ctx.stage, "auto")) try s.object.put("autoConfirmedAtEpochSeconds", .null);
+                try s.object.put(util.scratch(), "routeStage", .{ .string = ctx.stage });
+                if (util.eql(ctx.stage, "auto")) try s.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
                 var r = util.objAlloc(ctx.svc.alloc);
                 try util.putStr(&r, "routeStage", ctx.stage);
                 return .{ .result = r };
             }
         }.run;
         var ctx = Ctx{ .svc = self, .stage = stage };
-        var details = util.objAlloc(self.alloc);
+        var details = util.objAlloc(self.reqAlloc());
         try util.putStr(&details, "stage", stage);
-        const r = try self.execute("routeStage", tx, &ctx, "route.stage.changed", details, try actorId(self.alloc, uid));
+        const r = try self.execute("routeStage", tx, &ctx, "route.stage.changed", details, try actorId(self.reqAlloc(), uid));
         var out = try self.execValue(r);
         const status = try self.routeStatus();
-        try out.object.put("effective", util.get(status, "effectiveStage") orelse .{ .string = "observe" });
+        try out.object.put(util.scratch(), "effective", util.get(status, "effectiveStage") orelse .{ .string = "observe" });
         return out;
     }
 
@@ -702,7 +714,7 @@ pub const RuntimeService = struct {
 
     fn observationStatus(self: *RuntimeService) !util.Value {
         const obs = try self.readObservation();
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         if (obs == null or !util.isObj(obs.?)) {
             try util.putBool(&o, "present", false);
             try util.putBool(&o, "fresh", false);
@@ -718,7 +730,7 @@ pub const RuntimeService = struct {
     }
 
     fn timelineStatus(self: *RuntimeService) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         if (!fs.isDirNoFollow(self.timeline_dir)) {
             try util.putBool(&o, "integrityValid", false);
             try util.putStr(&o, "status", "missing");
@@ -758,21 +770,21 @@ pub const RuntimeService = struct {
             .observation_integrity_valid = util.getBool(obs, "integrityValid") orelse false,
             .timeline_integrity_valid = util.getBool(tl, "integrityValid") orelse false,
         };
-        const d = try policy.evaluateRoute(self.alloc, &self.release, inputs);
-        var o = util.objAlloc(self.alloc);
+        const d = try policy.evaluateRoute(self.reqAlloc(), &self.release, inputs);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putBool(&o, "supported", self.release.isSupported("routeAssist") or self.release.isSupported("boundedAuto"));
         try util.putBool(&o, "released", self.release.isReleased("routeAssist") or self.release.isReleased("boundedAuto"));
-        var ra = util.objAlloc(self.alloc);
+        var ra = util.objAlloc(self.reqAlloc());
         try util.putBool(&ra, "supported", self.release.isSupported("routeAssist"));
         try util.putBool(&ra, "released", self.release.isReleased("routeAssist"));
-        var ba = util.objAlloc(self.alloc);
+        var ba = util.objAlloc(self.reqAlloc());
         try util.putBool(&ba, "supported", self.release.isSupported("boundedAuto"));
         try util.putBool(&ba, "released", self.release.isReleased("boundedAuto"));
         try util.put(&o, "routeAssist", ra);
         try util.put(&o, "boundedAuto", ba);
         try util.putStr(&o, "configuredStage", configured);
         inline for (.{ "effectiveStage", "canPlan", "canManualApprove", "canManualApply", "canAutoApply", "shadowWouldApply", "blockedBy" }) |key| {
-            try o.object.put(key, d.object.get(key).?);
+            try o.object.put(util.scratch(), key, d.object.get(key).?);
         }
         try util.putBool(&o, "shadowEnabled", true);
         try util.putStr(&o, "mode", mode);
@@ -781,11 +793,11 @@ pub const RuntimeService = struct {
 
     fn effectiveRoute(self: *RuntimeService, status: util.Value) !util.Value {
         const stage = util.getStr(status, "effectiveStage") orelse "observe";
-        const ra = util.get(status, "routeAssist") orelse util.objAlloc(self.alloc);
-        const ba = util.get(status, "boundedAuto") orelse util.objAlloc(self.alloc);
+        const ra = util.get(status, "routeAssist") orelse util.objAlloc(self.reqAlloc());
+        const ba = util.get(status, "boundedAuto") orelse util.objAlloc(self.reqAlloc());
         const ra_released = util.getBool(ra, "released") orelse false;
         const ba_released = util.getBool(ba, "released") orelse false;
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putBool(&o, "routeAssistEnabled", (util.eql(stage, "assist") or util.eql(stage, "auto")) and ra_released);
         try util.putBool(&o, "boundedAutoAllowed", util.eql(stage, "auto") and ba_released);
         return o;
@@ -814,12 +826,12 @@ pub const RuntimeService = struct {
     fn readRootPolicy(self: *RuntimeService) !?util.Value {
         if (fs.isSymlink(self.root_projection_path)) return null;
         if (!fs.isRegularNoFollow(self.root_projection_path)) return null;
-        var parsed = fs.readJson(self.alloc, self.root_projection_path) catch return null;
+        var parsed = fs.readJson(self.reqAlloc(), self.root_projection_path) catch return null;
         defer parsed.deinit();
         if (!util.isObj(parsed.value)) return null;
         const pol = util.get(parsed.value, "policy") orelse return null;
         if (!util.isObj(pol)) return null;
-        return try util.clone(self.alloc, parsed.value);
+        return try util.clone(self.reqAlloc(), parsed.value);
     }
 
     fn rootPolicyGates(self: *RuntimeService, need_auto: bool) !?Gates {
@@ -830,7 +842,7 @@ pub const RuntimeService = struct {
         if (!inList(&policy.MODES, mode) or !inList(&policy.ROUTE_STAGES, stage)) return null;
         const epoch = util.getInt(pol, "executionEpoch") orelse return null;
         if (epoch < 0) return null;
-        var g = Gates{ .mode = try self.alloc.dupe(u8, mode), .route_stage = try self.alloc.dupe(u8, stage), .epoch = epoch };
+        var g = Gates{ .mode = try self.reqAlloc().dupe(u8, mode), .route_stage = try self.reqAlloc().dupe(u8, stage), .epoch = epoch };
         if (need_auto) {
             g.auto_confirmed = util.getBool(pol, "autoConfirmed") orelse false;
             g.fuse_open = util.getBool(pol, "fuseOpen") orelse false;
@@ -852,21 +864,21 @@ pub const RuntimeService = struct {
         const obs = try self.observationStatus();
         const tl = try self.timelineStatus();
         const gates = (try self.rootPolicyGates(true)) orelse {
-            var o = util.objAlloc(self.alloc);
+            var o = util.objAlloc(self.reqAlloc());
             try util.putBool(&o, "canPlan", false);
             try util.putBool(&o, "canManualApprove", false);
             try util.putBool(&o, "canManualApply", false);
             try util.putBool(&o, "canAutoApply", false);
             try util.putBool(&o, "shadowWouldApply", false);
             try util.putStr(&o, "effectiveStage", "observe");
-            var b = util.arrAlloc(self.alloc);
+            var b = util.arrAlloc(self.reqAlloc());
             try util.append(&b, .{ .string = "root_policy_unavailable" });
             try util.put(&o, "blockedBy", b);
             return o;
         };
         var current_sha: []const u8 = "";
         var current_gen: i64 = 0;
-        var rules = util.arrAlloc(self.alloc);
+        var rules = util.arrAlloc(self.reqAlloc());
         if (try self.readTopology()) |proj| {
             current_sha = blk: {
                 if (util.getStr(proj, "wholeConfigSha256")) |x| {
@@ -875,7 +887,7 @@ pub const RuntimeService = struct {
                 break :blk util.getStr(proj, "wholeConfigSafeDigest") orelse "";
             };
             current_gen = util.getInt(proj, "configurationGeneration") orelse 0;
-            rules = util.get(proj, "rules") orelse util.arrAlloc(self.alloc);
+            rules = util.get(proj, "rules") orelse util.arrAlloc(self.reqAlloc());
         }
         const risk_low = util.eql(route.overallRisk(operations, rules), "low");
         var allowlisted = false;
@@ -911,38 +923,38 @@ pub const RuntimeService = struct {
             .risk_auto_eligible = risk_low,
             .auto_allowlisted_op = allowlisted,
         };
-        return policy.evaluateRoute(self.alloc, &self.release, inputs);
+        return policy.evaluateRoute(self.reqAlloc(), &self.release, inputs);
     }
 
     fn readTopology(self: *RuntimeService) !?util.Value {
         if (fs.isSymlink(self.topology_path)) return null;
         if (!fs.isRegularNoFollow(self.topology_path)) return null;
-        var parsed = fs.readJson(self.alloc, self.topology_path) catch return null;
+        var parsed = fs.readJson(self.reqAlloc(), self.topology_path) catch return null;
         defer parsed.deinit();
         const v = parsed.value;
         if (!util.isObj(v) or util.get(v, "rules") == null or !util.isArr(util.get(v, "rules").?)) return null;
-        return try util.clone(self.alloc, v);
+        return try util.clone(self.reqAlloc(), v);
     }
 
     fn currentTopology(self: *RuntimeService) !util.Value {
         if (try self.readTopology()) |p| return p;
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "schemaVersion", 2);
         try util.putInt(&o, "capturedAtEpochSeconds", util.nowSeconds());
         try util.putInt(&o, "configurationGeneration", 0);
         try util.putStr(&o, "wholeConfigSha256", "");
         try util.putStr(&o, "wholeConfigSafeDigest", "");
         try util.putInt(&o, "routingRulesCount", 0);
-        try util.put(&o, "rules", util.arrAlloc(self.alloc));
+        try util.put(&o, "rules", util.arrAlloc(self.reqAlloc()));
         return o;
     }
 
     fn routingRules(self: *RuntimeService) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         if (try self.readTopology()) |p| {
-            try util.put(&o, "rules", util.get(p, "rules") orelse util.arrAlloc(self.alloc));
+            try util.put(&o, "rules", util.get(p, "rules") orelse util.arrAlloc(self.reqAlloc()));
         } else {
-            try util.put(&o, "rules", util.arrAlloc(self.alloc));
+            try util.put(&o, "rules", util.arrAlloc(self.reqAlloc()));
         }
         return o;
     }
@@ -956,26 +968,26 @@ pub const RuntimeService = struct {
         const topology = try self.currentTopology();
         const sha = util.getStr(topology, "wholeConfigSha256") orelse "";
         if (sha.len == 0) return fail(diag, "topology_unavailable", "route topology projection unavailable (fail closed)");
-        const operations = util.get(body, "operations") orelse util.arrAlloc(self.alloc);
+        const operations = util.get(body, "operations") orelse util.arrAlloc(self.reqAlloc());
         const rules_v = try self.routingRules();
-        const plan = route.buildPlan(self.alloc, topology, util.get(rules_v, "rules").?, operations, util.nowSeconds(), 300, null, null) catch {
+        const plan = route.buildPlan(self.reqAlloc(), topology, util.get(rules_v, "rules").?, operations, util.nowSeconds(), 300, null, null) catch {
             return fail(diag, "contractViolation", "invalid operations");
         };
-        const meta = payload.sanitizeRoutePlanMeta(self.alloc, plan) catch {
+        const meta = payload.sanitizeRoutePlanMeta(self.reqAlloc(), plan) catch {
             return fail(diag, "contractViolation", "invalid plan metadata");
         };
-        var hist = util.objAlloc(self.alloc);
-        try util.putStr(&hist, "id", try std.fmt.allocPrint(self.alloc, "plan:{s}", .{util.getStr(plan, "recommendationId").?}));
+        var hist = util.objAlloc(self.reqAlloc());
+        try util.putStr(&hist, "id", try std.fmt.allocPrint(self.reqAlloc(), "plan:{s}", .{util.getStr(plan, "recommendationId").?}));
         try util.putStr(&hist, "eventType", "plan");
         try util.put(&hist, "createdAtEpochSeconds", util.get(plan, "createdAtEpochSeconds").?);
         try util.put(&hist, "expiresAtEpochSeconds", util.get(plan, "expiresAtEpochSeconds").?);
         var mit = meta.object.iterator();
         while (mit.next()) |me| {
-            try hist.object.put(me.key_ptr.*, me.value_ptr.*);
+            try hist.object.put(util.scratch(), me.key_ptr.*, me.value_ptr.*);
         }
         _ = self.history.append(hist) catch {};
         const decision = try self.concreteEval(plan, util.get(plan, "operations").?);
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.put(&o, "plan", plan);
         try util.put(&o, "canApply", util.get(decision, "canManualApply").?);
         try util.put(&o, "canAutoApply", util.get(decision, "canAutoApply").?);
@@ -988,7 +1000,7 @@ pub const RuntimeService = struct {
 
     fn historyPlan(self: *RuntimeService, rid: []const u8) !?util.Value {
         if (rid.len == 0) return null;
-        const id = try std.fmt.allocPrint(self.alloc, "plan:{s}", .{rid});
+        const id = try std.fmt.allocPrint(self.reqAlloc(), "plan:{s}", .{rid});
         return self.history.get(id);
     }
 
@@ -998,14 +1010,14 @@ pub const RuntimeService = struct {
         if (rid.len == 0) return fail(diag, "contractViolation", "invalid recommendationId");
         if (!self.acl.writePermitted(uid)) return fail(diag, "contractViolation", "routeApprove requires privileged peer");
         const plan = (try self.historyPlan(rid)) orelse return fail(diag, "contractViolation", "unknown recommendation");
-        const operations = util.get(body, "operations") orelse util.arrAlloc(self.alloc);
+        const operations = util.get(body, "operations") orelse util.arrAlloc(self.reqAlloc());
         const now = util.nowSeconds();
-        const canonical_ops = route.canonicalizeOperations(self.alloc, operations) catch {
+        const canonical_ops = route.canonicalizeOperations(self.reqAlloc(), operations) catch {
             return self.recordApproval(rid, now, false, &[_][]const u8{"operations_digest_mismatch"});
         };
-        var ops_obj = util.objAlloc(self.alloc);
+        var ops_obj = util.objAlloc(self.reqAlloc());
         try util.put(&ops_obj, "operations", canonical_ops);
-        const ops_digest = try util.digestHex(self.alloc, ops_obj);
+        const ops_digest = try util.digestHex(self.reqAlloc(), ops_obj);
         const plan_digest = util.getStr(plan, "operationsDigest") orelse "";
         if (!util.eql(&ops_digest, plan_digest)) {
             return self.recordApproval(rid, now, false, &[_][]const u8{"operations_digest_mismatch"});
@@ -1013,12 +1025,12 @@ pub const RuntimeService = struct {
         if (util.getInt(plan, "expiresAtEpochSeconds")) |exp| {
             if (now > exp) return self.recordApproval(rid, now, false, &[_][]const u8{"plan_expired"});
         }
-        var plan_body = util.objAlloc(self.alloc);
-        try plan_body.object.put("schemaVersion", .{ .integer = 1 });
-        try plan_body.object.put("planSha256", util.get(plan, "planSha256") orelse .{ .string = "" });
-        try plan_body.object.put("expiresAtEpochSeconds", util.get(plan, "expiresAtEpochSeconds") orelse .null);
-        try plan_body.object.put("configurationGeneration", util.get(plan, "configurationGeneration") orelse .{ .integer = 0 });
-        try plan_body.object.put("sourceConfigSha256", util.get(plan, "sourceConfigSha256") orelse .{ .string = "" });
+        var plan_body = util.objAlloc(self.reqAlloc());
+        try plan_body.object.put(util.scratch(), "schemaVersion", .{ .integer = 1 });
+        try plan_body.object.put(util.scratch(), "planSha256", util.get(plan, "planSha256") orelse .{ .string = "" });
+        try plan_body.object.put(util.scratch(), "expiresAtEpochSeconds", util.get(plan, "expiresAtEpochSeconds") orelse .null);
+        try plan_body.object.put(util.scratch(), "configurationGeneration", util.get(plan, "configurationGeneration") orelse .{ .integer = 0 });
+        try plan_body.object.put(util.scratch(), "sourceConfigSha256", util.get(plan, "sourceConfigSha256") orelse .{ .string = "" });
         const decision = try self.concreteEval(plan_body, canonical_ops);
         if (!(util.getBool(decision, "canManualApply") orelse false)) {
             return self.recordApprovalValue(rid, now, false, util.get(decision, "blockedBy").?);
@@ -1036,17 +1048,17 @@ pub const RuntimeService = struct {
     }
 
     fn recordApproval(self: *RuntimeService, rid: []const u8, now: i64, applied: bool, blocked: []const []const u8) !util.Value {
-        var arr = util.arrAlloc(self.alloc);
+        var arr = util.arrAlloc(self.reqAlloc());
         for (blocked) |b| try util.append(&arr, .{ .string = b });
         return self.recordApprovalValue(rid, now, applied, arr);
     }
 
     fn recordApprovalValue(self: *RuntimeService, rid: []const u8, now: i64, applied: bool, blocked: util.Value) !util.Value {
         const s = try self.state.load();
-        var entry = util.objAlloc(self.alloc);
-        try util.putStr(&entry, "id", try std.fmt.allocPrint(self.alloc, "approve:{s}:{s}", .{ rid, try shortUuid(self.alloc) }));
+        var entry = util.objAlloc(self.reqAlloc());
+        try util.putStr(&entry, "id", try std.fmt.allocPrint(self.reqAlloc(), "approve:{s}:{s}", .{ rid, try shortUuid(self.reqAlloc()) }));
         try util.putStr(&entry, "eventType", "approve");
-        try util.putStr(&entry, "recommendationId", try self.alloc.dupe(u8, rid));
+        try util.putStr(&entry, "recommendationId", try self.reqAlloc().dupe(u8, rid));
         try util.putInt(&entry, "createdAtEpochSeconds", now);
         try util.putBool(&entry, "applied", applied);
         try util.putBool(&entry, "wouldReject", !applied);
@@ -1054,7 +1066,7 @@ pub const RuntimeService = struct {
         try util.putStr(&entry, "mode", util.getStr(s, "mode") orelse "observe-only");
         try util.putBool(&entry, "releaseReleased", self.release.isReleased("routeAssist"));
         _ = self.history.append(entry) catch {};
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putStr(&o, "recommendationId", rid);
         try util.putBool(&o, "applied", applied);
         try util.putBool(&o, "wouldReject", !applied);
@@ -1065,7 +1077,7 @@ pub const RuntimeService = struct {
 
     fn spoolApplyRequest(self: *RuntimeService, rid: []const u8, plan: util.Value, canonical_ops: util.Value, apply_type: []const u8, decision: util.Value, status: util.Value, epoch: i64, snap: []const u8) !void {
         const now = util.nowSeconds();
-        var req = util.objAlloc(self.alloc);
+        var req = util.objAlloc(self.reqAlloc());
         try util.putInt(&req, "schemaVersion", 2);
         try util.putStr(&req, "recommendationId", rid);
         try util.putInt(&req, "createdAtEpochSeconds", now);
@@ -1081,13 +1093,13 @@ pub const RuntimeService = struct {
         try util.putStr(&req, "applyType", apply_type);
         try util.putStr(&req, "mode", "normal");
         try util.put(&req, "effectiveStage", util.get(decision, "effectiveStage") orelse .{ .string = "observe" });
-        var rel = util.objAlloc(self.alloc);
+        var rel = util.objAlloc(self.reqAlloc());
         const ra = util.get(status, "routeAssist").?;
         const ba = util.get(status, "boundedAuto").?;
-        var rao = util.objAlloc(self.alloc);
+        var rao = util.objAlloc(self.reqAlloc());
         try util.put(&rao, "supported", util.get(ra, "supported").?);
         try util.put(&rao, "released", util.get(ra, "released").?);
-        var bao = util.objAlloc(self.alloc);
+        var bao = util.objAlloc(self.reqAlloc());
         try util.put(&bao, "supported", util.get(ba, "supported").?);
         try util.put(&bao, "released", util.get(ba, "released").?);
         try util.put(&rel, "routeAssist", rao);
@@ -1095,11 +1107,11 @@ pub const RuntimeService = struct {
         try util.put(&req, "releaseSnapshot", rel);
         try util.put(&req, "operations", canonical_ops);
         try util.putStr(&req, "requestSha256", "");
-        const sha = try payload.requestDigest(self.alloc, req);
-        try req.object.put("requestSha256", .{ .string = sha });
+        const sha = try payload.requestDigest(self.reqAlloc(), req);
+        try req.object.put(util.scratch(), "requestSha256", .{ .string = sha });
         try fs.mkdirp(self.apply_spool_dir);
-        const p = try joinPath(self.alloc, self.apply_spool_dir, "apply.json");
-        fs.writeJson(self.alloc, p, req, 0o640) catch return error.Io;
+        const p = try joinPath(self.reqAlloc(), self.apply_spool_dir, "apply.json");
+        fs.writeJson(self.reqAlloc(), p, req, 0o640) catch return error.Io;
     }
 
     fn methodRouteReject(self: *RuntimeService, body: util.Value, uid: ?u32, diag: *Diag, arena: *std.heap.ArenaAllocator) !util.Value {
@@ -1109,8 +1121,8 @@ pub const RuntimeService = struct {
         if (!self.acl.writePermitted(uid)) return fail(diag, "contractViolation", "routeReject requires privileged peer");
         _ = (try self.historyPlan(rid)) orelse return fail(diag, "contractViolation", "unknown recommendation");
         const s = try self.state.load();
-        var entry = util.objAlloc(self.alloc);
-        try util.putStr(&entry, "id", try std.fmt.allocPrint(self.alloc, "reject:{s}:{s}", .{ rid, try shortUuid(self.alloc) }));
+        var entry = util.objAlloc(self.reqAlloc());
+        try util.putStr(&entry, "id", try std.fmt.allocPrint(self.reqAlloc(), "reject:{s}:{s}", .{ rid, try shortUuid(self.reqAlloc()) }));
         try util.putStr(&entry, "eventType", "reject");
         try util.putStr(&entry, "recommendationId", rid);
         try util.putInt(&entry, "createdAtEpochSeconds", util.nowSeconds());
@@ -1118,7 +1130,7 @@ pub const RuntimeService = struct {
         try util.putStr(&entry, "mode", util.getStr(s, "mode") orelse "observe-only");
         try util.putBool(&entry, "releaseReleased", self.release.isReleased("routeAssist"));
         _ = self.history.append(entry) catch {};
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putStr(&o, "recommendationId", rid);
         try util.putBool(&o, "rejected", true);
         return o;
@@ -1129,9 +1141,9 @@ pub const RuntimeService = struct {
         if (limit < 1) limit = 1;
         if (limit > 200) limit = 200;
         const entries = try self.history.read(@intCast(limit));
-        var arr = util.arrAlloc(self.alloc);
+        var arr = util.arrAlloc(self.reqAlloc());
         for (entries) |x| try util.append(&arr, x);
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.put(&o, "entries", arr);
         return o;
     }
@@ -1142,15 +1154,15 @@ pub const RuntimeService = struct {
         var s = try self.state.load();
         const pending = state_mod.RuntimeState.pendingMap(&s);
         const completed = state_mod.RuntimeState.completedMap(&s);
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "pending", @intCast(pending.count()));
         try util.putInt(&o, "completed", @intCast(completed.count()));
         const closed = self.state.ledger.count();
         try util.putInt(&o, "closed", closed);
         try util.putInt(&o, "closedLedger", closed);
-        try util.putInt(&o, "activeOperations", self.ops.pendingCount());
-        try util.put(&o, "acl", try self.acl.describe(self.alloc));
-        try util.put(&o, "queue", try self.queue.metrics(self.alloc));
+        try util.putInt(&o, "activeOperations", self.ops.pendingCount() catch -1);
+        try util.put(&o, "acl", try self.acl.describe(self.reqAlloc()));
+        try util.put(&o, "queue", try self.queue.metrics(self.reqAlloc()));
         try util.putBool(&o, "recoveryRequired", self.recovery_required);
         try util.putInt(&o, "rootTransactionsUnresolved", if (self.recovery_required) 1 else 0);
         return o;
@@ -1162,31 +1174,31 @@ pub const RuntimeService = struct {
         var s = if (maybe_state) |x| x else try self.state.load();
         const pending = state_mod.RuntimeState.pendingMap(&s);
         const completed = state_mod.RuntimeState.completedMap(&s);
-        var pend = util.objAlloc(self.alloc);
+        var pend = util.objAlloc(self.reqAlloc());
         var pit = pending.iterator();
         while (pit.next()) |e| {
-            var item = util.objAlloc(self.alloc);
-            const ih = util.digestHex(self.alloc, util.get(e.value_ptr.*, "identity") orelse .null) catch continue;
-            try util.putStr(&item, "identityHash", try self.alloc.dupe(u8, &ih));
+            var item = util.objAlloc(self.reqAlloc());
+            const ih = util.digestHex(self.reqAlloc(), util.get(e.value_ptr.*, "identity") orelse .null) catch continue;
+            try util.putStr(&item, "identityHash", try self.reqAlloc().dupe(u8, &ih));
             const rr = util.get(e.value_ptr.*, "rootResult");
             try util.putBool(&item, "rootResultPresent", rr != null and rr.? != .null);
             try util.put(&item, "registeredAtEpochSeconds", util.get(e.value_ptr.*, "registeredAtEpochSeconds") orelse .null);
-            try pend.object.put(e.key_ptr.*, item);
+            try pend.object.put(util.scratch(), e.key_ptr.*, item);
         }
-        var comp = util.objAlloc(self.alloc);
+        var comp = util.objAlloc(self.reqAlloc());
         var cit = completed.iterator();
         while (cit.next()) |e| {
-            var item = util.objAlloc(self.alloc);
-            const ih = util.digestHex(self.alloc, util.get(e.value_ptr.*, "identity") orelse .null) catch continue;
-            try util.putStr(&item, "identityHash", try self.alloc.dupe(u8, &ih));
+            var item = util.objAlloc(self.reqAlloc());
+            const ih = util.digestHex(self.reqAlloc(), util.get(e.value_ptr.*, "identity") orelse .null) catch continue;
+            try util.putStr(&item, "identityHash", try self.reqAlloc().dupe(u8, &ih));
             try util.put(&item, "payloadSha256", util.get(e.value_ptr.*, "payloadSha256") orelse .null);
             try util.put(&item, "acceptedAtEpochSeconds", util.get(e.value_ptr.*, "acceptedAtEpochSeconds") orelse .null);
-            try comp.object.put(e.key_ptr.*, item);
+            try comp.object.put(util.scratch(), e.key_ptr.*, item);
         }
         const closed = try self.state.ledger.entries();
         const status = try self.routeStatusWith(s);
         const effective = try self.effectiveRoute(status);
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.put(&o, "mode", util.get(s, "mode") orelse .null);
         try util.put(&o, "routeStage", util.get(s, "routeStage") orelse .{ .string = "observe" });
         try util.put(&o, "routeAssistEnabled", effective.object.get("routeAssistEnabled").?);
@@ -1207,28 +1219,28 @@ pub const RuntimeService = struct {
     // -------------------------------------------------------------- health
 
     fn healthStatus(self: *RuntimeService) !util.Value {
-        var h = health_mod.health(self.alloc, self.cfg.state_root, self.cfg.txn_root, self.audit, &self.ops, self.delivery_file) catch blk: {
-            var o = util.objAlloc(self.alloc);
+        var h = health_mod.health(self.reqAlloc(), self.cfg.state_root, self.cfg.txn_root, self.audit, &self.ops, self.delivery_file) catch blk: {
+            var o = util.objAlloc(self.reqAlloc());
             try util.putStr(&o, "status", "recovery-required");
-            var r = util.arrAlloc(self.alloc);
+            var r = util.arrAlloc(self.reqAlloc());
             try util.append(&r, .{ .string = "health_unavailable" });
             try util.put(&o, "reasons", r);
             try util.putBool(&o, "canObserve", true);
             try util.putBool(&o, "canRecommend", false);
             try util.putBool(&o, "canApply", false);
-            try util.put(&o, "rootTransactions", util.objAlloc(self.alloc));
+            try util.put(&o, "rootTransactions", util.objAlloc(self.reqAlloc()));
             break :blk o;
         };
         if (self.recovery_required and !util.eql(util.getStr(h, "status") orelse "", "recovery-required")) {
-            try h.object.put("status", .{ .string = "recovery-required" });
+            try h.object.put(util.scratch(), "status", .{ .string = "recovery-required" });
             if (h.object.getPtr("reasons")) |r| {
                 try r.array.append(.{ .string = "privileged_host_recovery_required" });
             }
-            try h.object.put("canRecommend", .{ .bool = false });
-            try h.object.put("canApply", .{ .bool = false });
+            try h.object.put(util.scratch(), "canRecommend", .{ .bool = false });
+            try h.object.put(util.scratch(), "canApply", .{ .bool = false });
         } else if (util.eql(util.getStr(h, "status") orelse "", "recovery-required")) {
-            try h.object.put("canRecommend", .{ .bool = false });
-            try h.object.put("canApply", .{ .bool = false });
+            try h.object.put(util.scratch(), "canRecommend", .{ .bool = false });
+            try h.object.put(util.scratch(), "canApply", .{ .bool = false });
         }
         return h;
     }
@@ -1242,7 +1254,7 @@ pub const RuntimeService = struct {
         var snapshot_v: util.Value = undefined;
         if (gates) |g| {
             auto_confirmed = g.auto_confirmed;
-            var o = util.objAlloc(self.alloc);
+            var o = util.objAlloc(self.reqAlloc());
             try util.putStr(&o, "integrity", "valid");
             try util.put(&o, "corruptReason", .null);
             try util.putBool(&o, "fuseOpen", g.fuse_open);
@@ -1256,7 +1268,7 @@ pub const RuntimeService = struct {
         } else {
             const s = try self.state.load();
             auto_confirmed = util.get(s, "autoConfirmedAtEpochSeconds") != null and util.get(s, "autoConfirmedAtEpochSeconds").? != .null;
-            snapshot_v = try self.auto.snapshot(self.alloc);
+            snapshot_v = try self.auto.snapshot(self.reqAlloc());
         }
         const ba = util.get(status, "boundedAuto").?;
         const auto_reachable = (util.getBool(ba, "released") orelse false) and
@@ -1264,16 +1276,16 @@ pub const RuntimeService = struct {
         var would = false;
         var shadow_blocked: util.Value = undefined;
         if (auto_reachable and (util.getBool(status, "canPlan") orelse false)) {
-            const d = try self.auto.evaluate(self.alloc, "shadow");
+            const d = try self.auto.evaluate(self.reqAlloc(), "shadow");
             would = d.allowed;
-            var arr = util.arrAlloc(self.alloc);
+            var arr = util.arrAlloc(self.reqAlloc());
             for (d.blocked.items) |b| try util.append(&arr, .{ .string = b });
             shadow_blocked = arr;
         } else {
             would = false;
-            shadow_blocked = util.get(status, "blockedBy") orelse util.arrAlloc(self.alloc);
+            shadow_blocked = util.get(status, "blockedBy") orelse util.arrAlloc(self.reqAlloc());
         }
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(self.reqAlloc());
         try util.put(&o, "boundedAuto", ba);
         try util.put(&o, "configuredStage", util.get(status, "configuredStage") orelse .{ .string = "observe" });
         try util.put(&o, "effectiveStage", util.get(status, "effectiveStage") orelse .{ .string = "observe" });
@@ -1284,7 +1296,7 @@ pub const RuntimeService = struct {
         try util.put(&o, "policyIntegrity", snapshot_v.object.get("integrity").?);
         try util.put(&o, "policyCorruptReason", snapshot_v.object.get("corruptReason").?);
         inline for (.{ "fuseOpen", "fuseAcknowledged", "consecutiveRollbacks", "consecutiveRollbackFuseLimit", "autoMutationsLastHour", "maxAutoMutationsPerHour", "globalCooldownRemainingSeconds" }) |key| {
-            try o.object.put(key, snapshot_v.object.get(key).?);
+            try o.object.put(util.scratch(), key, snapshot_v.object.get(key).?);
         }
         return o;
     }
@@ -1299,22 +1311,22 @@ pub const RuntimeService = struct {
             fn run(c: ?*anyopaque, st: *util.Value) anyerror!op_mod.TxOutcome {
                 const ctx: *Ctx = @ptrCast(@alignCast(c.?));
                 const now = util.nowSeconds();
-                try st.object.put("autoConfirmedAtEpochSeconds", .{ .integer = now });
+                try st.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .{ .integer = now });
                 var r = util.objAlloc(ctx.svc.alloc);
                 try util.putInt(&r, "autoConfirmedAtEpochSeconds", now);
                 return .{ .result = r };
             }
         }.run;
         var ctx = Ctx{ .svc = self };
-        var details = util.objAlloc(self.alloc);
+        var details = util.objAlloc(self.reqAlloc());
         try util.putStr(&details, "stage", stage);
-        const r = try self.execute("autoConfirm", tx, &ctx, "auto.confirmed", details, try actorId(self.alloc, uid));
+        const r = try self.execute("autoConfirm", tx, &ctx, "auto.confirmed", details, try actorId(self.reqAlloc(), uid));
         var out = try self.execValue(r);
-        if (util.getBool(try self.auto.snapshot(self.alloc), "fuseOpen") orelse false) {
+        if (util.getBool(try self.auto.snapshot(self.reqAlloc()), "fuseOpen") orelse false) {
             self.auto.acknowledgeFuse(true) catch {};
         }
-        const snap = try self.auto.snapshot(self.alloc);
-        try out.object.put("fuseAcknowledged", util.get(snap, "fuseAcknowledged").?);
+        const snap = try self.auto.snapshot(self.reqAlloc());
+        try out.object.put(util.scratch(), "fuseAcknowledged", util.get(snap, "fuseAcknowledged").?);
         return out;
     }
 
@@ -1325,16 +1337,16 @@ pub const RuntimeService = struct {
         const topology = try self.currentTopology();
         const sha = util.getStr(topology, "wholeConfigSha256") orelse "";
         if (sha.len == 0) return fail(diag, "topology_unavailable", "route topology projection unavailable (fail closed)");
-        const rec = route.analyze(self.alloc, topology, now) catch {
+        const rec = route.analyze(self.reqAlloc(), topology, now) catch {
             return fail(diag, "contractViolation", "invalid topology");
         };
         const rid = util.getStr(rec, "recommendationId") orelse "";
         if (!route.autoEligible(rec)) {
-            var o = util.objAlloc(self.alloc);
+            var o = util.objAlloc(self.reqAlloc());
             try util.putStr(&o, "recommendationId", rid);
             try util.putBool(&o, "produced", false);
             try util.put(&o, "applyType", .null);
-            var b = util.arrAlloc(self.alloc);
+            var b = util.arrAlloc(self.reqAlloc());
             try util.append(&b, .{ .string = "auto_not_eligible" });
             try util.put(&o, "blockedBy", b);
             try util.put(&o, "recommendationType", util.get(rec, "recommendationType") orelse .null);
@@ -1342,36 +1354,36 @@ pub const RuntimeService = struct {
             return o;
         }
         const rules_v = try self.routingRules();
-        const outcome = route.operationsFromRecommendation(self.alloc, rec, util.get(rules_v, "rules").?) catch {
+        const outcome = route.operationsFromRecommendation(self.reqAlloc(), rec, util.get(rules_v, "rules").?) catch {
             return fail(diag, "contractViolation", "invalid recommendation");
         };
         if (!outcome.actionable) {
-            var o = util.objAlloc(self.alloc);
+            var o = util.objAlloc(self.reqAlloc());
             try util.putStr(&o, "recommendationId", rid);
             try util.putBool(&o, "produced", false);
             try util.put(&o, "applyType", .null);
-            var b = util.arrAlloc(self.alloc);
+            var b = util.arrAlloc(self.reqAlloc());
             try util.append(&b, .{ .string = "insufficient-safe-intent" });
             try util.put(&o, "blockedBy", b);
             try util.put(&o, "recommendationType", util.get(rec, "recommendationType") orelse .null);
             try util.putStr(&o, "reasonCode", outcome.reason);
             return o;
         }
-        const plan = route.buildPlan(self.alloc, topology, util.get(rules_v, "rules").?, outcome.ops, now, 300, rec, null) catch {
+        const plan = route.buildPlan(self.reqAlloc(), topology, util.get(rules_v, "rules").?, outcome.ops, now, 300, rec, null) catch {
             return fail(diag, "contractViolation", "invalid plan");
         };
         const plan_rid = util.getStr(plan, "recommendationId") orelse rid;
-        const meta = payload.sanitizeRoutePlanMeta(self.alloc, plan) catch {
+        const meta = payload.sanitizeRoutePlanMeta(self.reqAlloc(), plan) catch {
             return fail(diag, "contractViolation", "invalid plan metadata");
         };
-        var hist = util.objAlloc(self.alloc);
-        try util.putStr(&hist, "id", try std.fmt.allocPrint(self.alloc, "plan:{s}", .{plan_rid}));
+        var hist = util.objAlloc(self.reqAlloc());
+        try util.putStr(&hist, "id", try std.fmt.allocPrint(self.reqAlloc(), "plan:{s}", .{plan_rid}));
         try util.putStr(&hist, "eventType", "plan");
         try util.put(&hist, "createdAtEpochSeconds", util.get(plan, "createdAtEpochSeconds").?);
         try util.put(&hist, "expiresAtEpochSeconds", util.get(plan, "expiresAtEpochSeconds").?);
         var mit = meta.object.iterator();
         while (mit.next()) |me| {
-            try hist.object.put(me.key_ptr.*, me.value_ptr.*);
+            try hist.object.put(util.scratch(), me.key_ptr.*, me.value_ptr.*);
         }
         _ = self.history.append(hist) catch {};
         const decision = try self.concreteEval(plan, outcome.ops);
@@ -1393,50 +1405,23 @@ pub const RuntimeService = struct {
     // -------------------------------------------------------------- rillml
 
     fn rillmlStatus(self: *RuntimeService) !util.Value {
-        const builtin = @import("builtin");
-        const os_name = @tagName(builtin.os.tag);
-        const arch = switch (builtin.cpu.arch) {
-            .x86_64 => "x86_64",
-            .aarch64 => "aarch64",
-            .arm => "armv7",
-            else => @tagName(builtin.cpu.arch),
-        };
-        const libc = switch (builtin.abi) {
-            .musl, .musleabi, .musleabihf => "musl",
-            else => "gnu",
-        };
-        var native = util.objAlloc(self.alloc);
-        var status: []const u8 = "unavailable";
-        var version: util.Value = .null;
-        var verified = false;
-        var reason: util.Value = .null;
-        if (fs.isDirNoFollow(self.rillml_root)) {
-            const state_path = try joinPath(self.alloc, self.rillml_root, "state.json");
-            if (fs.isRegularNoFollow(state_path)) {
-                if (fs.readJson(self.alloc, state_path)) |parsed| {
-                    defer parsed.deinit();
-                    const st = parsed.value;
-                    if (util.getStr(st, "currentVersion")) |v| {
-                        if (v.len > 0) {
-                            status = "active";
-                            version = .{ .string = try self.alloc.dupe(u8, v) };
-                            verified = true;
-                        }
-                    }
-                } else |_| {}
-            }
+        const platform = rillml.detectPlatform();
+        const info = try rillml.inspect(self.reqAlloc(), self.rillml_root);
+        var native = util.objAlloc(self.reqAlloc());
+        try util.putStr(&native, "status", if (info.available) "active" else "unavailable");
+        if (info.version) |v| {
+            try util.putStr(&native, "version", v);
+        } else {
+            try util.put(&native, "version", .null);
         }
-        if (!verified) reason = .null;
-        try util.putStr(&native, "status", status);
-        try util.put(&native, "version", version);
-        try util.putStr(&native, "targetOs", os_name);
-        try util.putStr(&native, "targetArch", arch);
-        try util.putStr(&native, "targetLibc", libc);
-        try util.putInt(&native, "runtimeApiVersion", 2);
+        try util.putStr(&native, "targetOs", info.target_os orelse platform.os);
+        try util.putStr(&native, "targetArch", info.target_arch orelse platform.arch);
+        try util.putStr(&native, "targetLibc", info.target_libc orelse platform.libc);
+        try util.putInt(&native, "runtimeApiVersion", info.api_version);
         try util.putStr(&native, "source", "rill-ml-stable-index");
-        try util.putBool(&native, "verified", verified);
-        if (!verified) try util.put(&native, "unavailableReason", reason);
-        var o = util.objAlloc(self.alloc);
+        try util.putBool(&native, "verified", info.available);
+        if (!info.available) try util.put(&native, "unavailableReason", if (info.reason) |r| .{ .string = r } else .null);
+        var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "schemaVersion", 1);
         try util.put(&o, "nativeRuntime", native);
         try util.putStr(&o, "fallback", "portable-python");
@@ -1446,19 +1431,19 @@ pub const RuntimeService = struct {
     fn readObservation(self: *RuntimeService) !?util.Value {
         if (fs.isSymlink(self.observation_path)) return null;
         if (!fs.isRegularNoFollow(self.observation_path)) return null;
-        var parsed = fs.readJson(self.alloc, self.observation_path) catch return null;
+        var parsed = fs.readJson(self.reqAlloc(), self.observation_path) catch return null;
         defer parsed.deinit();
-        return try util.clone(self.alloc, parsed.value);
+        return try util.clone(self.reqAlloc(), parsed.value);
     }
 
     // ------------------------------------------------------------ access log
 
     pub fn logAccess(self: *RuntimeService, creds: ipc.Creds, method: ?[]const u8, ok: bool) void {
         if (fs.fileSize(self.access_log) catch 0 > ACCESS_LOG_BYTES) {
-            const old = std.fmt.allocPrint(self.alloc, "{s}.old", .{self.access_log}) catch return;
-            _ = std.fs.cwd().rename(self.access_log, old) catch {};
+            const old = std.fmt.allocPrint(self.reqAlloc(), "{s}.old", .{self.access_log}) catch return;
+            fs.rename(self.access_log, old) catch {};
         }
-        var line = util.objAlloc(self.alloc);
+        var line = util.objAlloc(self.reqAlloc());
         util.putInt(&line, "ts", util.nowSeconds()) catch return;
         if (creds.available) {
             util.putInt(&line, "pid", creds.pid) catch {};
@@ -1471,18 +1456,14 @@ pub const RuntimeService = struct {
         }
         if (method) |m| util.putStr(&line, "method", m) catch {} else util.put(&line, "method", .null) catch {};
         util.putBool(&line, "ok", ok) catch {};
-        const body = util.pyJsonDumps(self.alloc, line) catch return;
-        const data = std.fmt.allocPrint(self.alloc, "{s}\n", .{body}) catch return;
-        var f = std.fs.cwd().createFile(self.access_log, .{ .read = true, .truncate = false, .mode = 0o600 }) catch return;
+        const body = util.pyJsonDumps(self.reqAlloc(), line) catch return;
+        const data = std.fmt.allocPrint(self.reqAlloc(), "{s}\n", .{body}) catch return;
+        const f = fs.openAppendNoFollow(self.access_log, 0o600) catch return;
         defer f.close();
-        f.seekFromEnd(0) catch return;
         f.writeAll(data) catch return;
-        std.posix.fsync(f.handle) catch {};
+        f.sync() catch {};
     }
 
-    pub fn releaseAlloc(self: *RuntimeService) void {
-        _ = self;
-    }
 };
 
 fn inList(list: []const []const u8, value: []const u8) bool {
@@ -1511,7 +1492,7 @@ fn rootResultMessage(err: anyerror) []const u8 {
 
 pub fn uuid4(alloc: Allocator) ![]u8 {
     var bytes: [16]u8 = undefined;
-    std.crypto.random.bytes(&bytes);
+    util.randomBytes(&bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     const hex = "0123456789abcdef";

@@ -75,18 +75,18 @@ pub fn sanitizeDoctorFeedback(alloc: Allocator, payload: util.Value) !util.Value
         if (in(&XRAY_CONFIG_SIGNATURES, key)) return PayloadError.ConfigProhibited;
         if (in(&DOCTOR_FEEDBACK_BOOLS, key)) {
             if (!util.isBool(val)) return PayloadError.Invalid;
-            try out.object.put(key, val);
+            try out.object.put(util.scratch(), key, val);
             continue;
         }
         if (util.eql(key, "outcome")) {
             const s = util.getStr(payload, key) orelse return PayloadError.Invalid;
             if (!in(&DOCTOR_FEEDBACK_OUTCOMES, s)) return PayloadError.Invalid;
-            try out.object.put(key, val);
+            try out.object.put(util.scratch(), key, val);
             continue;
         }
         if (in(&ALLOWED_PAYLOAD_KEYS, key)) {
             if (isVless(val)) return PayloadError.TransportProhibited;
-            try out.object.put(key, val);
+            try out.object.put(util.scratch(), key, val);
             continue;
         }
         return PayloadError.Invalid;
@@ -105,11 +105,11 @@ pub fn sanitizePayload(alloc: Allocator, payload: util.Value) !util.Value {
         if (in(&XRAY_CONFIG_SIGNATURES, key)) return PayloadError.ConfigProhibited;
         if (in(&ALLOWED_PAYLOAD_KEYS, key)) {
             if (isVless(val)) return PayloadError.TransportProhibited;
-            try out.object.put(key, val);
+            try out.object.put(util.scratch(), key, val);
             continue;
         }
         if (util.eql(key, "terminalPayload")) {
-            try out.object.put(key, try util.redact(alloc, val, key));
+            try out.object.put(util.scratch(), key, try util.redact(alloc, val, key));
         }
     }
     const redacted = try util.redact(alloc, out, "");
@@ -131,12 +131,12 @@ pub fn sanitizeRootResult(alloc: Allocator, result: util.Value) !util.Value {
         const val = e.value_ptr.*;
         if (!in(&ROOT_RESULT_ALLOWLIST, key)) continue;
         switch (val) {
-            .bool => try out.object.put(key, val),
-            .integer => try out.object.put(key, val),
+            .bool => try out.object.put(util.scratch(), key, val),
+            .integer => try out.object.put(util.scratch(), key, val),
             .string => |s| {
                 if (containsForbidden(s)) return PayloadError.ForbiddenMaterial;
                 if (containsSignature(s)) return PayloadError.ForbiddenMaterial;
-                try out.object.put(key, val);
+                try out.object.put(util.scratch(), key, val);
             },
             else => return PayloadError.Invalid,
         }
@@ -184,9 +184,9 @@ pub fn sanitizeRoutePlanMeta(alloc: Allocator, plan: util.Value) !util.Value {
 
     var out = util.objAlloc(alloc);
     try util.putInt(&out, "schemaVersion", 1);
-    try out.object.put("recommendationId", util.get(plan, "recommendationId").?);
-    try out.object.put("planSha256", util.get(plan, "planSha256").?);
-    try out.object.put("sourceConfigSha256", util.get(plan, "sourceConfigSha256").?);
+    try out.object.put(util.scratch(), "recommendationId", util.get(plan, "recommendationId").?);
+    try out.object.put(util.scratch(), "planSha256", util.get(plan, "planSha256").?);
+    try out.object.put(util.scratch(), "sourceConfigSha256", util.get(plan, "sourceConfigSha256").?);
     try util.put(&out, "configurationGeneration", util.get(plan, "configurationGeneration") orelse .null);
     try util.put(&out, "risk", util.get(plan, "risk") orelse .null);
     try util.put(&out, "reasonCode", util.get(plan, "reasonCode") orelse .null);
@@ -204,7 +204,7 @@ pub fn requestDigest(alloc: Allocator, request: util.Value) ![]u8 {
     var it = request.object.iterator();
     while (it.next()) |e| {
         if (util.eql(e.key_ptr.*, "requestSha256")) continue;
-        try body.object.put(e.key_ptr.*, e.value_ptr.*);
+        try body.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
     }
     return util.digestAlloc(alloc, body);
 }

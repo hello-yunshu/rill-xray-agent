@@ -18,6 +18,7 @@ pub const FAULT_TERMINAL = "RILL_OP_FAIL_AFTER_OPERATION_TERMINAL";
 pub const OpError = error{
     OperationError,
     RecoveryRequired,
+    Unresolved,
     Io,
     OutOfMemory,
 };
@@ -37,13 +38,13 @@ pub const ExecResult = struct {
 };
 
 pub const RecoverReport = struct {
-    recovered: std.ArrayList([]const u8),
-    cancelled: std.ArrayList([]const u8),
-    unresolved: std.ArrayList(util.Value),
+    recovered: std.array_list.Managed([]const u8),
+    cancelled: std.array_list.Managed([]const u8),
+    unresolved: std.array_list.Managed(util.Value),
 };
 
 fn fault(name: []const u8) !void {
-    if (std.posix.getenv(name)) |v| {
+    if (util.getenv(name)) |v| {
         if (util.eql(v, "1")) return OpError.OperationError;
     }
 }
@@ -66,20 +67,6 @@ pub const OperationLog = struct {
         };
     }
 
-    pub fn intents(self: *OperationLog) !std.ArrayList([]const u8) {
-        var out = std.ArrayList([]const u8).init(self.alloc);
-        const names = fs.listNames(self.alloc, self.root) catch return out;
-        for (names) |name| {
-            if (util.startsWith(name, "op-") and util.endsWith(name, ".intent.json")) try out.append(name);
-        }
-        std.mem.sort([]const u8, out.items, {}, struct {
-            fn lt(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.lessThan(u8, a, b);
-            }
-        }.lt);
-        return out;
-    }
-
     fn terminalPath(self: *OperationLog, op_id: []const u8) ![]u8 {
         return std.fmt.allocPrint(self.alloc, "{s}/op-{s}.terminal.json", .{ self.root, op_id });
     }
@@ -88,16 +75,19 @@ pub const OperationLog = struct {
         return std.fmt.allocPrint(self.alloc, "{s}/op-{s}.intent.json", .{ self.root, op_id });
     }
 
-    pub fn pendingCount(self: *OperationLog) i64 {
-        const list = self.intents() catch return 0;
+    /// Number of pending intents. An unreadable WAL is an error, never "0
+    /// pending": the mutation fence and health both depend on this.
+    pub fn pendingCount(self: *OperationLog) !i64 {
+        const list = try self.intentsStrict();
         return @intCast(list.items.len);
     }
 
     fn stateSha(state_path: []const u8) ![64]u8 {
-        if (!fs.exists(state_path)) {
-            return util.sha256Hex("null");
-        }
-        return fs.fileSha256(state_path) catch return util.sha256Hex("null");
+        // A missing state file hashes like Python's digest(None); an unreadable
+        // or failing file must NOT look absent (that would let recovery cancel
+        // or "complete" an operation on a lie).
+        if ((try fs.statTry(state_path)) == null) return util.sha256Hex("null");
+        return fs.fileSha256(state_path);
     }
 
     fn dictSha(self: *OperationLog, state: util.Value) ![64]u8 {
@@ -123,7 +113,7 @@ pub const OperationLog = struct {
     ) !ExecResult {
         var lock = try fs.FileLock.acquire(self.lock_path);
         defer lock.release();
-        const pending = try self.intents();
+        const pending = try self.intentsStrict();
         if (pending.items.len > 0) return OpError.RecoveryRequired;
 
         const op_id = randomHex(self.alloc) catch return OpError.Io;
@@ -167,10 +157,10 @@ pub const OperationLog = struct {
 
         const ipath = try self.intentPath(op_id);
         fs.writeJson(self.alloc, ipath, intent, 0o600) catch return OpError.Io;
-        fs.fsyncDir(self.root) catch {};
+        try fs.fsyncDir(self.root);
         try fault(FAULT_INTENT);
         fs.writeJson(self.alloc, state_path, state, 0o600) catch return OpError.Io;
-        fs.fsyncDir(fs.dirname(state_path)) catch {};
+        try fs.fsyncDir(fs.dirname(state_path));
         try fault(FAULT_STATE);
         try self.healLedger(pending_ledger);
         try fault(FAULT_LEDGER);
@@ -186,9 +176,9 @@ pub const OperationLog = struct {
         try util.putStr(&terminal, "kind", kind);
         try util.putInt(&terminal, "completedAtEpochSeconds", now);
         fs.writeJson(self.alloc, try self.terminalPath(op_id), terminal, 0o600) catch return OpError.Io;
-        fs.fsyncDir(self.root) catch {};
+        try fs.fsyncDir(self.root);
         try fault(FAULT_TERMINAL);
-        fs.unlink(ipath);
+        try self.removeIntent(ipath);
         const audit_hash: ?[]const u8 = if (event) |ev| util.getStr(ev, "eventHash") else null;
         return .{ .operation_id = op_id, .result = outcome.result, .audit_event_hash = audit_hash };
     }
@@ -224,7 +214,7 @@ pub const OperationLog = struct {
         ledger.putHashed(did_hash, identity, payload, closed_at, capability, model_generation) catch return OpError.OperationError;
     }
 
-    fn ledgerApplied(self: *OperationLog, mutations: util.Value) bool {
+    fn ledgerAppliedStrict(self: *OperationLog, mutations: util.Value) !bool {
         const ledger = self.ledger orelse return switch (mutations) {
             .array => |a| a.items.len == 0,
             else => true,
@@ -234,7 +224,9 @@ pub const OperationLog = struct {
                 for (arr.items) |m| {
                     if (!util.eql(util.getStr(m, "type") orelse "", "putClosedDecision")) return false;
                     const did_hash = util.getStr(m, "decisionIdHash") orelse return false;
-                    const entry = (ledger.getHash(did_hash) catch return false) orelse return false;
+                    // An unreadable ledger entry propagates: treating it as
+                    // "not applied" would re-apply a side effect we cannot see.
+                    const entry = (try ledger.getHash(did_hash)) orelse return false;
                     if (util.getBool(entry, "corrupt") orelse false) return false;
                     if (!util.eql(util.getStr(entry, "identityHash") orelse "", util.getStr(m, "identityHash") orelse "") or
                         !util.eql(util.getStr(entry, "payloadHash") orelse "", util.getStr(m, "payloadHash") orelse "")) return false;
@@ -256,28 +248,71 @@ pub const OperationLog = struct {
 
     pub fn recover(self: *OperationLog) !RecoverReport {
         var report = RecoverReport{
-            .recovered = std.ArrayList([]const u8).init(self.alloc),
-            .cancelled = std.ArrayList([]const u8).init(self.alloc),
-            .unresolved = std.ArrayList(util.Value).init(self.alloc),
+            .recovered = std.array_list.Managed([]const u8).init(self.alloc),
+            .cancelled = std.array_list.Managed([]const u8).init(self.alloc),
+            .unresolved = std.array_list.Managed(util.Value).init(self.alloc),
         };
-        const list = try self.intents();
+        // Recovery is a state mutation too: it shares the single writer lock
+        // with execute() so a recovery pass can never interleave with a live
+        // transaction on the same WAL.
+        var lock = try fs.FileLock.acquire(self.lock_path);
+        defer lock.release();
+        // Failing to enumerate the WAL (unreadable directory, I/O error) is a
+        // hard error: "no intents" must never be inferred from a failed read.
+        const list = try self.intentsStrict();
         for (list.items) |name| {
-            self.recoverOne(name, &report) catch {
-                try report.unresolved.append(.{ .string = name });
+            self.recoverOne(name, &report) catch |err| {
+                try report.unresolved.append(try self.unresolvedEntry(name, err));
             };
         }
         return report;
     }
 
+    fn unresolvedEntry(self: *OperationLog, intent_name: []const u8, err: anyerror) !util.Value {
+        var o = util.objAlloc(self.alloc);
+        const op_id = if (util.startsWith(intent_name, "op-") and util.endsWith(intent_name, ".intent.json"))
+            intent_name["op-".len .. intent_name.len - ".intent.json".len]
+        else
+            intent_name;
+        try util.putStr(&o, "operationId", op_id);
+        try util.putStr(&o, "reason", @errorName(err));
+        return o;
+    }
+
+    fn intentsStrict(self: *OperationLog) !std.array_list.Managed([]const u8) {
+        var out = std.array_list.Managed([]const u8).init(self.alloc);
+        // A WAL directory that does not exist yet has no intents; anything
+        // that is present but unreadable must surface as an error.
+        const names = fs.listNamesStrict(self.alloc, self.root) catch |err| switch (err) {
+            error.FileNotFound, error.NotDir => return out,
+            else => return err,
+        };
+        for (names) |name| {
+            if (util.startsWith(name, "op-") and util.endsWith(name, ".intent.json")) try out.append(name);
+        }
+        std.mem.sort([]const u8, out.items, {}, struct {
+            fn lt(_: void, a: []const u8, b: []const u8) bool {
+                return std.mem.lessThan(u8, a, b);
+            }
+        }.lt);
+        return out;
+    }
+
+    /// Recover one intent. Mirrors the Python reference state machine, with
+    /// one hard rule: an error at any stage aborts the recovery of this intent
+    /// (the intent is kept and reported unresolved) and is never swallowed.
+    /// The intent is only deleted after state, ledger, audit and terminal are
+    /// all durable.
     fn recoverOne(self: *OperationLog, intent_name: []const u8, report: *RecoverReport) !void {
         const ipath = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, intent_name });
-        var parsed = fs.readJson(self.alloc, ipath) catch return OpError.OperationError;
+        var parsed = try fs.readJsonStrict(self.alloc, ipath);
         defer parsed.deinit();
         const intent = parsed.value;
         const op_id = util.getStr(intent, "operationId") orelse return OpError.OperationError;
         const state_path = util.getStr(intent, "statePath") orelse return OpError.OperationError;
         const pre_sha = util.getStr(intent, "preStateSha256") orelse return OpError.OperationError;
         const post_sha = util.getStr(intent, "postStateSha256") orelse return OpError.OperationError;
+        const kind = util.getStr(intent, "kind") orelse "unknown";
         const mutations = util.get(intent, "ledgerMutations") orelse util.arrAlloc(self.alloc);
         const has_ledger = switch (mutations) {
             .array => |a| a.items.len > 0,
@@ -288,51 +323,57 @@ pub const OperationLog = struct {
         var audit_written = false;
         if (event) |ev| {
             if (self.audit) |a| {
-                if (util.getStr(ev, "eventHash")) |h| audit_written = a.containsHash(h) catch false;
+                if (util.getStr(ev, "eventHash")) |h| audit_written = try a.containsHash(h);
             }
         }
-        const terminal_exists = fs.exists(try self.terminalPath(op_id));
-        const ledger_ok = self.ledgerApplied(mutations);
+        const terminal_path = try self.terminalPath(op_id);
+        const terminal_exists = (try fs.statTry(terminal_path)) != null;
+        const ledger_ok = try self.ledgerAppliedStrict(mutations);
 
         if (terminal_exists) {
+            // Already terminal: close any state/ledger/audit gap, then drop the
+            // intent. A failure here keeps the intent for the next pass.
             if (!util.eql(&actual, post_sha)) {
-                if (util.get(intent, "postState")) |ps| fs.writeJson(self.alloc, state_path, ps, 0o600) catch {};
+                const ps = util.get(intent, "postState") orelse return OpError.OperationError;
+                try fs.writeJson(self.alloc, state_path, ps, 0o600);
             }
-            self.healLedger(mutations) catch {};
+            try self.healLedger(mutations);
             if (event) |ev| {
-                if (self.audit) |a| if (!audit_written) a.commitEvent(ev) catch {};
+                if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
-            fs.unlink(ipath);
+            try self.removeIntent(ipath);
             try report.recovered.append(op_id);
             return;
         }
         if (has_ledger and ledger_ok) {
+            // A ledger side effect already exists: complete, never cancel.
             if (!util.eql(&actual, post_sha)) {
-                if (util.get(intent, "postState")) |ps| fs.writeJson(self.alloc, state_path, ps, 0o600) catch {};
+                const ps = util.get(intent, "postState") orelse return OpError.OperationError;
+                try fs.writeJson(self.alloc, state_path, ps, 0o600);
             }
             if (event) |ev| {
-                if (self.audit) |a| if (!audit_written) a.commitEvent(ev) catch {};
+                if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
-            try self.finish(op_id, util.getStr(intent, "kind") orelse "unknown");
+            try self.finish(op_id, kind);
             try report.recovered.append(op_id);
             return;
         }
         if (has_ledger and util.eql(&actual, post_sha)) {
-            self.healLedger(mutations) catch {};
+            try self.healLedger(mutations);
             if (event) |ev| {
-                if (self.audit) |a| if (!audit_written) a.commitEvent(ev) catch {};
+                if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
-            try self.finish(op_id, util.getStr(intent, "kind") orelse "unknown");
+            try self.finish(op_id, kind);
             try report.recovered.append(op_id);
             return;
         }
         if (util.eql(&actual, post_sha)) {
             if (!audit_written) {
                 if (event) |ev| {
-                    if (self.audit) |a| a.commitEvent(ev) catch {};
+                    if (self.audit) |a| try a.commitEvent(ev);
                 }
             }
-            try self.finish(op_id, util.getStr(intent, "kind") orelse "unknown");
+            try self.finish(op_id, kind);
             try report.recovered.append(op_id);
             return;
         }
@@ -340,25 +381,33 @@ pub const OperationLog = struct {
             if (has_ledger) {
                 if (self.audit) |a| {
                     const h = if (event) |ev| util.getStr(ev, "eventHash") else null;
-                    _ = a.dismissPending(h) catch {};
+                    _ = try a.dismissPending(h);
                 }
-                fs.unlink(ipath);
+                try self.removeIntent(ipath);
                 try report.cancelled.append(op_id);
             } else if (audit_written) {
-                if (util.get(intent, "postState")) |ps| fs.writeJson(self.alloc, state_path, ps, 0o600) catch {};
-                try self.finish(op_id, util.getStr(intent, "kind") orelse "unknown");
+                const ps = util.get(intent, "postState") orelse return OpError.OperationError;
+                try fs.writeJson(self.alloc, state_path, ps, 0o600);
+                try self.finish(op_id, kind);
                 try report.recovered.append(op_id);
             } else {
                 if (self.audit) |a| {
                     const h = if (event) |ev| util.getStr(ev, "eventHash") else null;
-                    _ = a.dismissPending(h) catch {};
+                    _ = try a.dismissPending(h);
                 }
-                fs.unlink(ipath);
+                try self.removeIntent(ipath);
                 try report.cancelled.append(op_id);
             }
             return;
         }
-        try report.unresolved.append(.{ .string = op_id });
+        // Neither pre nor post hash: the state was rewritten by something else.
+        // Keep the intent so the operation stays fenced and diagnosable.
+        return OpError.Unresolved;
+    }
+
+    fn removeIntent(self: *OperationLog, ipath: []const u8) !void {
+        try fs.unlinkStrict(ipath);
+        try fs.fsyncDir(self.root);
     }
 
     fn finish(self: *OperationLog, op_id: []const u8, kind: []const u8) !void {
@@ -367,18 +416,127 @@ pub const OperationLog = struct {
         try util.putStr(&t, "operationId", op_id);
         try util.putStr(&t, "kind", kind);
         try util.putInt(&t, "completedAtEpochSeconds", util.nowSeconds());
-        fs.writeJson(self.alloc, try self.terminalPath(op_id), t, 0o600) catch return OpError.Io;
-        fs.unlink(try self.intentPath(op_id));
+        try fs.writeJson(self.alloc, try self.terminalPath(op_id), t, 0o600);
+        try fs.fsyncDir(self.root);
+        try self.removeIntent(try self.intentPath(op_id));
     }
 
-    pub fn healthName(self: *OperationLog) []const u8 {
-        return if (self.pendingCount() > 0) "recovery-required" else "ready";
+    pub fn healthName(self: *OperationLog) ![]const u8 {
+        return if (try self.pendingCount() > 0) "recovery-required" else "ready";
     }
 };
 
 fn randomHex(alloc: Allocator) ![]const u8 {
     var bytes: [16]u8 = undefined;
-    std.crypto.random.bytes(&bytes);
+    util.randomBytes(&bytes);
     const hex = std.fmt.bytesToHex(bytes, .lower);
     return alloc.dupe(u8, &hex);
+}
+
+fn writeIntent(root: []const u8, alloc: Allocator, op_id: []const u8, state_path: []const u8, pre: []const u8, post: []const u8, post_state: ?util.Value) !void {
+    var intent = util.objAlloc(alloc);
+    try util.putStr(&intent, "operationId", op_id);
+    try util.putStr(&intent, "kind", "routeApprove");
+    try util.putStr(&intent, "statePath", state_path);
+    try util.putStr(&intent, "preStateSha256", pre);
+    try util.putStr(&intent, "postStateSha256", post);
+    const path = try std.fmt.allocPrint(alloc, "{s}/op-{s}.intent.json", .{ root, op_id });
+    try fs.writeJson(alloc, path, intent, 0o600);
+    if (post_state) |ps| {
+        var with_state = intent;
+        try util.put(&with_state, "postState", ps);
+        try fs.writeJson(alloc, path, with_state, 0o600);
+    }
+}
+
+test "WAL recovery cancels a pre-state intent and completes a post-state one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("wal") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    const ops_root = try std.fmt.allocPrint(a, "{s}/ops", .{root});
+    var log = try OperationLog.init(a, ops_root, null, null);
+
+    // pre-state: the mutation never happened -> cancel, intent removed.
+    const state_path = try std.fmt.allocPrint(a, "{s}/state.json", .{root});
+    try fs.writeAtomic(state_path, "{\"v\":1}\n", 0o600);
+    const pre = try fs.fileSha256NoFollow(state_path);
+    const post_hash: [64]u8 = @splat('f');
+    try writeIntent(ops_root, a, "abc123", state_path, &pre, &post_hash, null);
+    const report = try log.recover();
+    try std.testing.expectEqual(@as(usize, 1), report.cancelled.items.len);
+    try std.testing.expectEqual(@as(usize, 0), report.unresolved.items.len);
+    try std.testing.expectEqual(@as(i64, 0), try log.pendingCount());
+    const gone = try fs.existsStrict(try std.fmt.allocPrint(a, "{s}/op-abc123.intent.json", .{ops_root}));
+    try std.testing.expect(!gone);
+}
+
+test "WAL recovery keeps an unknown-state intent unresolved instead of guessing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("wal2") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    const ops_root = try std.fmt.allocPrint(a, "{s}/ops", .{root});
+    var log = try OperationLog.init(a, ops_root, null, null);
+    const state_path = try std.fmt.allocPrint(a, "{s}/state.json", .{root});
+    try fs.writeAtomic(state_path, "{\"v\":2}\n", 0o600);
+    const pre_hash: [64]u8 = @splat('a');
+    const post_hash: [64]u8 = @splat('b');
+    try writeIntent(ops_root, a, "def456", state_path, &pre_hash, &post_hash, null);
+    const report = try log.recover();
+    try std.testing.expectEqual(@as(usize, 0), report.cancelled.items.len);
+    try std.testing.expectEqual(@as(usize, 1), report.unresolved.items.len);
+    // The fence stays up: the intent is still on disk and pendingCount says so.
+    const still = try fs.existsStrict(try std.fmt.allocPrint(a, "{s}/op-def456.intent.json", .{ops_root}));
+    try std.testing.expect(still);
+    try std.testing.expectEqual(@as(i64, 1), try log.pendingCount());
+    // And the mutation fence refuses new transactions while it is pending.
+    const cb_state = util.objAlloc(a);
+    try std.testing.expectError(OpError.RecoveryRequired, log.execute(
+        "routeApprove",
+        state_path,
+        cb_state,
+        struct {
+            fn cb(_: ?*anyopaque, state: *util.Value) anyerror!TxOutcome {
+                return .{ .result = state.* };
+            }
+        }.cb,
+        null,
+        "route.approved",
+        util.objAlloc(a),
+        "operator",
+        "tester",
+        100,
+    ));
+}
+
+test "WAL recovery reports a write failure instead of silently closing the intent" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("wal3") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    const ops_root = try std.fmt.allocPrint(a, "{s}/ops", .{root});
+    var log = try OperationLog.init(a, ops_root, null, null);
+    const state_path = try std.fmt.allocPrint(a, "{s}/state.json", .{root});
+    try fs.writeAtomic(state_path, "{\"v\":3}\n", 0o600);
+    const pre = try fs.fileSha256NoFollow(state_path);
+    try writeIntent(ops_root, a, "ghi789", state_path, &pre, &pre, null);
+    // Terminal write destination (the WAL directory) is made read-only, so the
+    // terminal/removal steps fail. Recovery must surface that instead of
+    // deleting the intent and claiming success.
+    // The lock file must already exist (opening an existing file is still
+    // allowed in a read-only directory); creating the terminal file is not.
+    var lock = try fs.FileLock.acquire(try std.fmt.allocPrint(a, "{s}/.lock", .{ops_root}));
+    lock.release();
+    fs.chmod(ops_root, 0o500);
+    defer fs.chmod(ops_root, 0o700);
+    const report = try log.recover();
+    try std.testing.expectEqual(@as(usize, 1), report.unresolved.items.len);
+    try std.testing.expectEqual(@as(i64, 1), try log.pendingCount());
 }

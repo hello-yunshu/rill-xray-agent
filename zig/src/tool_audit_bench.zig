@@ -13,21 +13,35 @@ const util = lib.util;
 const audit = lib.audit;
 const fs = lib.fsutil;
 
-fn argValue(args: []const [:0]u8, i: *usize) []const u8 {
+fn argValue(args: []const [:0]const u8, i: *usize) []const u8 {
     i.* += 1;
     return args[i.*];
 }
 
-pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
+/// Benchmark output goes straight to fd 1: Zig 0.17 has no std.io.getStdOut().
+fn emit(alloc: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
+    const text = try std.fmt.allocPrint(alloc, fmt, args);
+    defer alloc.free(text);
+    var off: usize = 0;
+    while (off < text.len) {
+        const rc = std.os.linux.write(1, text.ptr + off, text.len - off);
+        switch (std.os.linux.errno(rc)) {
+            .SUCCESS => off += rc,
+            .INTR => continue,
+            else => return error.Io,
+        }
+    }
+}
+
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.gpa;
+    util.setEnviron(init.minimal.environ);
     var dir: []const u8 = "";
     var count: usize = 0;
     var appends: usize = 0;
     var now: i64 = 1700000000;
     var mode: []const u8 = "bench";
-    const args = try std.process.argsAlloc(alloc);
-    defer std.process.argsFree(alloc, args);
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -50,21 +64,21 @@ pub fn main() !void {
         }
     }
     if (dir.len == 0) return error.MissingDir;
-    const out = std.io.getStdOut().writer();
+
     if (std.mem.eql(u8, mode, "verify")) {
         // Eager init performs the legacy full-chain verification.
-        const t0 = std.time.nanoTimestamp();
+        const t0 = util.nanoTimestamp();
         _ = try audit.AuditLog.init(alloc, dir);
-        const t1 = std.time.nanoTimestamp();
-        try out.print("{{\"verify\":\"full\",\"ms\":{d:.3}}}\n", .{@as(f64, @floatFromInt(t1 - t0)) / 1e6});
+        const t1 = util.nanoTimestamp();
+        try emit(alloc, "{{\"verify\":\"full\",\"ms\":{d:.3}}}\n", .{@as(f64, @floatFromInt(t1 - t0)) / 1e6});
         return;
     }
     if (std.mem.eql(u8, mode, "verify-inc")) {
         const log = try audit.AuditLog.initLazy(alloc, dir);
-        const t0 = std.time.nanoTimestamp();
+        const t0 = util.nanoTimestamp();
         _ = try log.verify();
-        const t1 = std.time.nanoTimestamp();
-        try out.print("{{\"verify\":\"incremental\",\"ms\":{d:.3}}}\n", .{@as(f64, @floatFromInt(t1 - t0)) / 1e6});
+        const t1 = util.nanoTimestamp();
+        try emit(alloc, "{{\"verify\":\"incremental\",\"ms\":{d:.3}}}\n", .{@as(f64, @floatFromInt(t1 - t0)) / 1e6});
         return;
     }
     if (std.mem.eql(u8, mode, "gen")) {
@@ -72,11 +86,11 @@ pub fn main() !void {
         // writes the same canonical lines/head a real chain has, but without
         // per-event fsync, so a 10k-event baseline is built in seconds. The
         // benchmarks below always go through AuditLog.append (fsync included).
-        std.fs.cwd().makePath(dir) catch {};
+        fs.mkdirp(dir) catch {};
         const segment_bytes: u64 = 1024 * 1024;
         var seg_index: usize = 1;
         var seg_bytes: u64 = 0;
-        var file: ?std.fs.File = null;
+        var file: ?fs.Fd = null;
         defer if (file) |f| f.close();
         var prev: [64]u8 = undefined;
         @memset(&prev, '0');
@@ -100,7 +114,7 @@ pub fn main() !void {
             if (file == null or seg_bytes + line.len + 1 > segment_bytes) {
                 if (file) |f| f.close();
                 const name = try std.fmt.allocPrint(alloc, "{s}/events-{d:0>6}.jsonl", .{ dir, seg_index });
-                file = try std.fs.cwd().createFile(name, .{});
+                file = try fs.createNoFollow(name, 0o600, true);
                 seg_index += 1;
                 seg_bytes = 0;
             }
@@ -116,7 +130,7 @@ pub fn main() !void {
         try util.putStr(&ho, "headHash", &prev);
         const head = try std.fmt.allocPrint(alloc, "{s}/head.json", .{dir});
         fs.writeJson(alloc, head, ho, 0o600) catch {};
-        try out.print("{{\"generated\":{d}}}\n", .{count});
+        try emit(alloc, "{{\"generated\":{d}}}\n", .{count});
         return;
     }
     if (appends == 0) return error.MissingAppends;
@@ -127,16 +141,16 @@ pub fn main() !void {
     while (k < appends) : (k += 1) {
         var d = util.objAlloc(alloc);
         try util.putInt(&d, "i", @intCast(count + k));
-        const t0 = std.time.nanoTimestamp();
+        const t0 = util.nanoTimestamp();
         _ = try log.append("bench.event", "system", "bench", d, now);
-        const t1 = std.time.nanoTimestamp();
+        const t1 = util.nanoTimestamp();
         times[k] = @intCast(t1 - t0);
     }
     std.mem.sort(u64, times, {}, std.sort.asc(u64));
     var total: u64 = 0;
     for (times) |t| total += t;
     const n: f64 = @floatFromInt(appends);
-    try out.print(
+    try emit(alloc, 
         "{{\"events\":{d},\"appends\":{d},\"totalMs\":{d:.3},\"meanMs\":{d:.4},\"p50Ms\":{d:.4},\"p95Ms\":{d:.4},\"maxMs\":{d:.4}}}\n",
         .{
             count,
