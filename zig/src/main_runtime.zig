@@ -35,12 +35,12 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const a = arena.allocator();
     var rid: []const u8 = "unknown";
     const frame = ipc.readFrame(a, fd) catch {
-        service.logAccess(creds, null, false);
+        service.logAccess(a, creds, null, false);
         sendError(fd, rid, "transportError", "read failed", a);
         return;
     };
     const parsed = util.parse(a, frame) catch {
-        service.logAccess(creds, null, false);
+        service.logAccess(a, creds, null, false);
         sendError(fd, rid, "transportError", "invalid JSON frame", a);
         return;
     };
@@ -50,16 +50,16 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     }
     const method = util.getStr(envelope, "method");
     if (!service.acl.authorize(creds)) {
-        service.logAccess(creds, method, false);
+        service.logAccess(a, creds, method, false);
         sendError(fd, rid, "forbiddenPeer", "peer uid not allowed", a);
         return;
     }
     const out = service.handle(&arena, envelope, if (creds.available) creds.uid else null) catch {
-        service.logAccess(creds, method, false);
+        service.logAccess(a, creds, method, false);
         sendError(fd, rid, "transportError", "internal error", a);
         return;
     };
-    service.logAccess(creds, method, util.getBool(out, "ok") orelse false);
+    service.logAccess(a, creds, method, util.getBool(out, "ok") orelse false);
     const body = util.canonicalAlloc(a, out) catch {
         sendError(fd, rid, "transportError", "encode failed", a);
         return;

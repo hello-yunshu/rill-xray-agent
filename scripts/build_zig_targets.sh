@@ -11,7 +11,19 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ZIG="${ZIG:-$HOME/.local/lib/python3.13/site-packages/ziglang/zig}"
+# Pinned toolchain: the native tree targets the latest Zig stable release.
+# Override with ZIG=/path/to/zig, e.g. for a locally unpacked 0.17.1 tarball.
+ZIG_VERSION_EXPECTED="0.17.1"
+ZIG="${ZIG:-$(command -v zig || true)}"
+if [[ -z "$ZIG" ]]; then
+  echo "error: zig not found (set ZIG=/path/to/zig-$ZIG_VERSION_EXPECTED/zig)" >&2
+  exit 1
+fi
+ZIG_VERSION="$("$ZIG" version)"
+if [[ "$ZIG_VERSION" != "$ZIG_VERSION_EXPECTED" ]]; then
+  echo "error: zig $ZIG_VERSION found, $ZIG_VERSION_EXPECTED required" >&2
+  exit 1
+fi
 OUT="$ROOT/integrations/xray_bash_onekey/assets/zig"
 
 # target | cpu ("" = Zig default/baseline)
@@ -33,7 +45,7 @@ for entry in "${TARGETS[@]}"; do
   if [[ -n "$cpu" ]]; then
     args+=(-Dcpu="$cpu")
   fi
-  ( cd "$ROOT/zig" && "$ZIG" build "${args[@]}" --prefix "$dest" -Daudit-legacy-scan=false )
+  ( cd "$ROOT/zig" && "$ZIG" build "${args[@]}" --release=safe --prefix "$dest" -Daudit-legacy-scan=false )
   rm -f "$dest/bin/rill-xray-agent-auditbench"
 
   (
@@ -43,7 +55,7 @@ for entry in "${TARGETS[@]}"; do
       rill-xray-agent-runtime | sort -k2 > ../SHA256SUMS
   )
 
-  ZIG_VERSION="$("$ZIG" version)" TARGET="$target" CPU="$cpu" DEST="$dest" \
+  ZIG_VERSION="$ZIG_VERSION" TARGET="$target" CPU="$cpu" DEST="$dest" \
     python3 - <<'PY'
 import hashlib, json, os
 from pathlib import Path

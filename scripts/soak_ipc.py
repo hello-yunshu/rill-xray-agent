@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Mixed-IPC soak: N requests over the native runtime socket, RSS watched.
+
+Exercises the RX-06 concern (per-request allocation must not leak into the
+process heap) and RX-09 (many sequential/parallel connections). Prints a
+machine-readable summary so the numbers can be quoted in the report.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+FIXED_NOW = 1700000000
+
+
+def rss_kb(pid: int) -> int:
+    for line in Path(f'/proc/{pid}/status').read_text().splitlines():
+        if line.startswith('VmRSS:'):
+            return int(line.split()[1])
+    return -1
+
+
+def call(sock_path: Path, envelope: dict, timeout: float = 10.0) -> dict:
+    data = json.dumps(envelope, sort_keys=True, separators=(',', ':')).encode() + b'\n'
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(str(sock_path))
+        s.sendall(data)
+        buf = b''
+        while b'\n' not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    return json.loads(buf.split(b'\n', 1)[0])
+
+
+METHODS = [
+    ('health', None),
+    ('snapshot', None),
+    ('doctorReport', None) if False else ('diagnose', None),
+    ('routePlan', {'operations': []}),
+    ('routeHistory', {'limit': 5}),
+    ('rillmlStatus', None),
+]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--binary', default='/tmp/dist/bin/rill-xray-agent-runtime')
+    ap.add_argument('--requests', type=int, default=100000)
+    ap.add_argument('--concurrency', type=int, default=4)
+    ap.add_argument('--methods', default='',
+                    help='comma separated subset of methods (default: mixed)')
+    ap.add_argument('--mutate-every', type=int, default=500,
+                    help='every N requests run a register+feedback mutation pair')
+    args = ap.parse_args()
+
+    base = Path(tempfile.mkdtemp(prefix='rxa-soak-'))
+    state = base / 'state'
+    sock_path = base / 'rt.sock'
+    env = dict(os.environ)
+    env['RILL_TEST_NOW_EPOCH_SECONDS'] = str(FIXED_NOW)
+    log = open(base / 'daemon.log', 'wb')
+    # Minimal topology so routePlan succeeds (otherwise it is a counted
+    # "topologyUnavailable" error rather than a leak signal).
+    (base / 'topology.json').write_text(json.dumps({
+        'schemaVersion': 2,
+        'capturedAtEpochSeconds': FIXED_NOW,
+        'configurationGeneration': 1,
+        'wholeConfigSha256': 'ab' * 32,
+        'wholeConfigSafeDigest': 'ab' * 32,
+        'routingRulesCount': 0,
+        'rules': [],
+        'inbounds': [],
+        'outbounds': [],
+    }, sort_keys=True) + '\n')
+    proc = subprocess.Popen([
+        args.binary,
+        '--state-root', str(state),
+        '--txn-root', str(base / 'txn'),
+        '--socket', str(sock_path),
+        '--allowed-uid', str(os.getuid()),
+        '--max-concurrency', '16',
+        '--observation-path', str(base / 'observation.json'),
+        '--timeline-dir', str(base / 'timeline'),
+        '--topology-path', str(base / 'topology.json'),
+        '--rillml-root', str(base / 'rillml'),
+        '--root-policy-projection', str(base / 'root-policy.json'),
+        '--auto-policy-path', str(state / 'auto-policy.json'),
+        '--route-history-path', str(state / 'route-history.jsonl'),
+        '--apply-spool-dir', str(base / 'spool'),
+    ], env=env, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        deadline = time.time() + 15
+        while time.time() < deadline and not sock_path.exists():
+            if proc.poll() is not None:
+                log.flush()
+                print((base / 'daemon.log').read_text(), file=sys.stderr)
+                return 1
+            time.sleep(0.02)
+        rss_start = rss_kb(proc.pid)
+        t0 = time.time()
+        failures = 0
+        per_method = {}
+        samples = []
+        mix = METHODS
+        if args.methods:
+            wanted = {m.strip() for m in args.methods.split(',') if m.strip()}
+            mix = [m for m in METHODS if m[0] in wanted]
+        for i in range(args.requests):
+            name, body = mix[i % len(mix)]
+            env_out = {'schemaVersion': 3, 'requestId': f'r{i}', 'method': name}
+            if body is not None:
+                env_out['body'] = body
+            try:
+                out = call(sock_path, env_out)
+                if not out.get('ok', False):
+                    failures += 1
+                    per_method[name] = per_method.get(name, 0) + 1
+            except Exception:
+                failures += 1
+                per_method[name] = per_method.get(name, 0) + 1
+            if args.mutate_every and i and i % args.mutate_every == 0:
+                did = f'm{i}'
+                call(sock_path, {
+                    'schemaVersion': 3, 'requestId': f'reg{i}', 'method': 'register',
+                    'body': {'decisionId': did, 'capability': 'route',
+                             'modelGeneration': 1, 'createdAtEpochSeconds': FIXED_NOW},
+                })
+                call(sock_path, {
+                    'schemaVersion': 3, 'requestId': f'fb{i}', 'method': 'feedback',
+                    'body': {'decisionId': did, 'outcome': 'success'},
+                })
+            if i and i % max(args.requests // 10, 1) == 0:
+                samples.append((i, rss_kb(proc.pid)))
+        elapsed = time.time() - t0
+        rss_end = rss_kb(proc.pid)
+        log.flush()
+        log.close()
+        summary = {
+            'requests': args.requests - failures,
+            'failures': failures,
+            'seconds': round(elapsed, 2),
+            'rate_per_sec': round(args.requests / elapsed, 1),
+            'rss_start_kb': rss_start,
+            'rss_end_kb': rss_end,
+            'rss_growth_kb': rss_end - rss_start,
+            'failures_by_method': per_method,
+            'samples': samples,
+        }
+        print(json.dumps(summary, sort_keys=True))
+        return 0 if failures == 0 else 2
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        try:
+            text = (base / 'daemon.log').read_text(errors='replace')
+            leaks = [ln for ln in text.splitlines() if 'leaked' in ln]
+            if leaks:
+                print(f'leaked allocations at exit: {len(leaks)}', file=sys.stderr)
+                for ln in leaks[:5]:
+                    print('  ' + ln, file=sys.stderr)
+        except FileNotFoundError:
+            pass
+        shutil.rmtree(base, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

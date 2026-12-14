@@ -174,7 +174,16 @@ pub const Fd = struct {
     }
 
     pub fn seekTo(self: Fd, offset: u64) FsError!void {
-        const rc = linux.lseek(self.fd, @intCast(offset), 0);
+        // `std.os.linux.lseek` does not compile for 32-bit targets in 0.17.1
+        // (the generic branch passes a u64 offset to a 3-argument syscall), so
+        // 32-bit builds issue the syscall themselves. All offsets used here are
+        // file sizes below 4 GiB.
+        const rc = if (comptime @sizeOf(usize) == 8)
+            linux.lseek(self.fd, @intCast(offset), 0)
+        else blk: {
+            if (offset > std.math.maxInt(u32)) break :blk @as(usize, @bitCast(@as(isize, -22))); // -EINVAL
+            break :blk linux.syscall3(.lseek, @as(usize, @intCast(self.fd)), @as(usize, @intCast(offset)), 0);
+        };
         switch (linux.errno(rc)) {
             .SUCCESS => return,
             else => |e| return errnoToFs(e),
@@ -427,10 +436,16 @@ pub fn writeAtomic(path: []const u8, data: []const u8, mode: u32) !void {
 }
 
 pub fn writeJson(alloc: Allocator, path: []const u8, v: util.Value, mode: u32) !void {
-    const body = try util.canonicalAlloc(alloc, v);
-    defer alloc.free(body);
-    const with_nl = try std.fmt.allocPrint(alloc, "{s}\n", .{body});
-    defer alloc.free(with_nl);
+    // The serialized bytes are transient: use the request arena when one is
+    // installed (the caller's `alloc` is the long-lived process allocator, and
+    // freeing into that would leak one body per write). Outside a request
+    // `scratch()` is the process allocator, so the free below still balances.
+    _ = alloc;
+    const scratch = util.scratch();
+    const body = try util.canonicalAlloc(scratch, v);
+    defer scratch.free(body);
+    const with_nl = try std.fmt.allocPrint(scratch, "{s}\n", .{body});
+    defer scratch.free(with_nl);
     try writeAtomic(path, with_nl, mode);
 }
 

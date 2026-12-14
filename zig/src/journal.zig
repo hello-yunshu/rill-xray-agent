@@ -23,8 +23,8 @@ pub const EventJournal = struct {
     }
 
     fn segmentNames(self: *EventJournal) !std.array_list.Managed([]const u8) {
-        var out = std.array_list.Managed([]const u8).init(self.alloc);
-        const names = fs.listNames(self.alloc, self.root) catch return out;
+        var out = std.array_list.Managed([]const u8).init(util.scratch());
+        const names = fs.listNames(util.scratch(), self.root) catch return out;
         for (names) |name| {
             if (!util.startsWith(name, "events-") or !util.endsWith(name, ".jsonl")) continue;
             const rest = name["events-".len .. name.len - ".jsonl".len];
@@ -53,7 +53,7 @@ pub const EventJournal = struct {
     }
 
     fn path(self: *EventJournal, name: []const u8) []const u8 {
-        return std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, name }) catch name;
+        return std.fmt.allocPrint(util.scratch(), "{s}/{s}", .{ self.root, name }) catch name;
     }
 
     /// Read-only recovery: validates every complete line and returns events in
@@ -61,11 +61,11 @@ pub const EventJournal = struct {
     pub fn read(self: *EventJournal, limit: ?usize) ![]util.Value {
         const names = try self.segmentNames();
         if (names.items.len == 0) return &[_]util.Value{};
-        var events = std.array_list.Managed(util.Value).init(self.alloc);
+        var events = std.array_list.Managed(util.Value).init(util.scratch());
         var max_sequence: i64 = 0;
         var newest: i64 = 0;
         for (names.items) |name| newest = @max(newest, segNum(name));
-        var prev_numbers = std.array_list.Managed(i64).init(self.alloc);
+        var prev_numbers = std.array_list.Managed(i64).init(util.scratch());
         for (names.items) |name| {
             const p = self.path(name);
             if (fs.isSymlink(p)) return JournalError.SymlinkSegment;
@@ -74,12 +74,12 @@ pub const EventJournal = struct {
         for (prev_numbers.items, 0..) |num, idx| {
             if (idx > 0 and num != prev_numbers.items[idx - 1] + 1) return JournalError.Corrupt;
         }
-        var seen = std.AutoHashMap(i64, void).init(self.alloc);
+        var seen = std.AutoHashMap(i64, void).init(util.scratch());
         defer seen.deinit();
         for (names.items) |name| {
             const num = segNum(name);
             const p = self.path(name);
-            const raw = fs.readFileAlloc(self.alloc, p, 256 * 1024 * 1024) catch return JournalError.Io;
+            const raw = fs.readFileAlloc(util.scratch(), p, 256 * 1024 * 1024) catch return JournalError.Io;
             if (raw.len == 0) continue;
             var complete = raw;
             var tail: ?[]const u8 = null;
@@ -96,18 +96,18 @@ pub const EventJournal = struct {
             var it = std.mem.splitScalar(u8, complete, '\n');
             while (it.next()) |line| {
                 if (line.len == 0) continue;
-                const parsed = util.parse(self.alloc, line) catch return JournalError.Corrupt;
+                const parsed = util.parse(util.scratch(), line) catch return JournalError.Corrupt;
                 const v = parsed.value;
                 if (!util.isObj(v)) return JournalError.Corrupt;
                 if ((util.getInt(v, "schemaVersion") orelse 0) != 1) return JournalError.Corrupt;
                 const event_id = util.getStr(v, "eventId") orelse return JournalError.Corrupt;
-                var base = util.objAlloc(self.alloc);
+                var base = util.objAlloc(util.scratch());
                 var oit = v.object.iterator();
                 while (oit.next()) |e| {
                     if (util.eql(e.key_ptr.*, "eventId")) continue;
                     try base.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
                 }
-                const hex = util.digestHex(self.alloc, base) catch return JournalError.Corrupt;
+                const hex = util.digestHex(util.scratch(), base) catch return JournalError.Corrupt;
                 if (!util.eql(&hex, event_id)) return JournalError.Corrupt;
                 const seq = util.getInt(v, "sequence") orelse return JournalError.Corrupt;
                 if (seen.contains(seq)) return JournalError.Corrupt;
@@ -131,9 +131,9 @@ pub const EventJournal = struct {
             }
         }
         // Meta must never claim committed events no verified segment holds.
-        const meta_path = std.fmt.allocPrint(self.alloc, "{s}/meta.json", .{self.root}) catch return JournalError.Io;
+        const meta_path = std.fmt.allocPrint(util.scratch(), "{s}/meta.json", .{self.root}) catch return JournalError.Io;
         if (fs.exists(meta_path) and !fs.isSymlink(meta_path)) {
-            if (fs.readJson(self.alloc, meta_path)) |parsed| {
+            if (fs.readJson(util.scratch(), meta_path)) |parsed| {
                 defer parsed.deinit();
                 const v = parsed.value;
                 if ((util.getInt(v, "schemaVersion") orelse 0) == 1) {
@@ -146,7 +146,7 @@ pub const EventJournal = struct {
         if (limit) |n| {
             if (events.items.len > n) {
                 const start = events.items.len - n;
-                const slice = try self.alloc.alloc(util.Value, n);
+                const slice = try util.scratch().alloc(util.Value, n);
                 @memcpy(slice, events.items[start..]);
                 return slice;
             }

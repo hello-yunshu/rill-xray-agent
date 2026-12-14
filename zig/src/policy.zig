@@ -173,12 +173,12 @@ pub const AutoPolicy = struct {
             var it = lbr.object.iterator();
             while (it.next()) |e| if (!util.isInt(e.value_ptr.*)) return self.corrupt("policy lastByRecommendation values must be integers");
         }
-        var out = try util.clone(self.alloc, v);
+        var out = try util.clone(util.scratch(), v);
         const processed = util.get(out, "processedOutcomes");
         if (processed == null or processed.? == .null) {
-            var po = util.objAlloc(self.alloc);
-            try util.put(&po, "applied", util.objAlloc(self.alloc));
-            try util.put(&po, "rolledBack", util.objAlloc(self.alloc));
+            var po = util.objAlloc(util.scratch());
+            try util.put(&po, "applied", util.objAlloc(util.scratch()));
+            try util.put(&po, "rolledBack", util.objAlloc(util.scratch()));
             try out.object.put(util.scratch(), "processedOutcomes", po);
         } else if (!validProcessed(processed.?)) {
             return self.corrupt("policy processedOutcomes must be a dict of kind -> {outcomeId: epoch}");
@@ -251,7 +251,7 @@ pub const AutoPolicy = struct {
             try blocked.append("auto_global_cooldown");
         // Prune the rolling window (Python mutates in-memory here).
         if (self.state.object.getPtr("mutationTimes")) |mt| {
-            var kept = util.arrAlloc(self.alloc);
+            var kept = util.arrAlloc(util.scratch());
             for (mt.array.items) |t| {
                 if (now - (util.parseI64(t) orelse 0) < 3600) try kept.array.append(t);
             }
@@ -272,7 +272,7 @@ pub const AutoPolicy = struct {
     fn processedKind(self: *AutoPolicy, kind: []const u8) !*util.ObjectMap {
         const processed = self.state.object.getPtr("processedOutcomes").?;
         if (processed.object.getPtr(kind)) |m| return m;
-        try util.put(processed, kind, util.objAlloc(self.alloc));
+        try util.put(processed, kind, util.objAlloc(util.scratch()));
         return processed.object.getPtr(kind).?;
     }
 
@@ -286,7 +286,7 @@ pub const AutoPolicy = struct {
         try self.state.object.put(util.scratch(), "lastAutoAtEpochSeconds", .{ .integer = now });
         const lbr = self.state.object.getPtr("lastByRecommendation").?;
         try lbr.object.put(util.scratch(), recommendation_id, .{ .integer = now });
-        var kept = util.arrAlloc(self.alloc);
+        var kept = util.arrAlloc(util.scratch());
         if (util.get(self.state, "mutationTimes")) |mt| {
             for (mt.array.items) |t| {
                 if (now - (util.parseI64(t) orelse 0) < 3600) try kept.array.append(t);
@@ -335,7 +335,7 @@ pub const AutoPolicy = struct {
         // Detach the persisted value from the request arena (if one is
         // installed): long-lived policy state must not point into a frame that
         // is released when the request ends.
-        self.state = util.clone(self.alloc, self.state) catch return error.Io;
+        self.state = util.clone(util.scratch(), self.state) catch return error.Io;
     }
 };
 
@@ -434,7 +434,7 @@ pub const RootExecutionPolicy = struct {
         if (epoch_val < 0) return self.corrupt("execution policy executionEpoch invalid");
         if (!inList(&MODES, util.getStr(v, "mode") orelse "")) return self.corrupt("execution policy mode invalid");
         if (!inList(&ROUTE_STAGES, util.getStr(v, "routeStage") orelse "")) return self.corrupt("execution policy routeStage invalid");
-        return try util.clone(self.alloc, v);
+        return try util.clone(util.scratch(), v);
     }
 
     pub fn integrity(self: *RootExecutionPolicy) bool {
@@ -471,7 +471,7 @@ pub const RootExecutionPolicy = struct {
 
     fn persistPolicy(self: *RootExecutionPolicy) !void {
         fs.writeJson(self.alloc, self.policy_path, self.policy, 0o600) catch return error.Io;
-        self.policy = util.clone(self.alloc, self.policy) catch return error.Io;
+        self.policy = util.clone(util.scratch(), self.policy) catch return error.Io;
     }
 
     pub fn setMode(self: *RootExecutionPolicy, new_mode: []const u8) !bool {
@@ -571,7 +571,7 @@ pub const RootExecutionPolicy = struct {
     pub fn writeProjection(self: *RootExecutionPolicy, path: []const u8) !void {
         const snap = try self.snapshot(self.alloc);
         const hex = try util.digestHex(self.alloc, snap);
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(util.scratch());
         try util.putInt(&o, "schemaVersion", 1);
         try util.putStr(&o, "policySnapshotDigest", &hex);
         try util.put(&o, "policy", snap);

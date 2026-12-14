@@ -74,7 +74,7 @@ pub const ClosedLedger = struct {
         }
         const got = util.getStr(v, "decisionIdHash") orelse return try corruptTombstone(self.alloc, hash);
         if (!util.eql(got, hash)) return try corruptTombstone(self.alloc, hash);
-        return try util.clone(self.alloc, v);
+        return try util.clone(util.scratch(), v);
     }
 
     pub fn get(self: *ClosedLedger, decision_id: []const u8) !?util.Value {
@@ -101,7 +101,7 @@ pub const ClosedLedger = struct {
             var existing: ?util.Value = null;
             if (fs.readJson(self.alloc, p)) |parsed| {
                 defer parsed.deinit();
-                if (util.isObj(parsed.value)) existing = try util.clone(self.alloc, parsed.value);
+                if (util.isObj(parsed.value)) existing = try util.clone(util.scratch(), parsed.value);
             } else |_| {}
             if (existing) |ex| {
                 if ((util.getInt(ex, "schemaVersion") orelse 0) == 1) {
@@ -127,7 +127,7 @@ pub const ClosedLedger = struct {
         }
         if (self.max_entries != 0 and self.count() >= self.max_entries) return StateError.LedgerFull;
         if (self.max_bytes != 0 and self.bytes() + 256 > self.max_bytes) return StateError.LedgerFull;
-        var tomb = util.objAlloc(self.alloc);
+        var tomb = util.objAlloc(util.scratch());
         try util.putInt(&tomb, "schemaVersion", 1);
         try util.putStr(&tomb, "decisionIdHash", decision_id_hash);
         try util.putStr(&tomb, "identityHash", identity_hash);
@@ -144,7 +144,7 @@ pub const ClosedLedger = struct {
     }
 
     pub fn entries(self: *ClosedLedger) !util.Value {
-        var out = util.objAlloc(self.alloc);
+        var out = util.objAlloc(util.scratch());
         const names = fs.listNames(self.alloc, self.root) catch return out;
         var sorted = std.array_list.Managed([]const u8).init(self.alloc);
         for (names) |n| if (util.endsWith(n, ".json") and !util.startsWith(n, ".")) try sorted.append(n);
@@ -160,7 +160,7 @@ pub const ClosedLedger = struct {
             const v = parsed.value;
             if ((util.getInt(v, "schemaVersion") orelse 0) != 1) continue;
             const did = util.getStr(v, "decisionIdHash") orelse continue;
-            var e = util.objAlloc(self.alloc);
+            var e = util.objAlloc(util.scratch());
             try util.put(&e, "payloadHash", util.get(v, "payloadHash") orelse .null);
             try util.put(&e, "closedAtEpochSeconds", util.get(v, "closedAtEpochSeconds") orelse .null);
             try out.object.put(util.scratch(), did, e);
@@ -204,15 +204,16 @@ pub const RuntimeState = struct {
     }
 
     pub fn empty(self: *RuntimeState) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        _ = self;
+        var o = util.objAlloc(util.scratch());
         try util.putInt(&o, "schemaVersion", 4);
         try util.putStr(&o, "mode", "observe-only");
         try util.putStr(&o, "routeStage", "observe");
         try util.putBool(&o, "routeAssistEnabled", false);
         try util.putBool(&o, "boundedAutoAllowed", false);
         try util.put(&o, "autoConfirmedAtEpochSeconds", .null);
-        try util.put(&o, "pending", util.objAlloc(self.alloc));
-        try util.put(&o, "completed", util.objAlloc(self.alloc));
+        try util.put(&o, "pending", util.objAlloc(util.scratch()));
+        try util.put(&o, "completed", util.objAlloc(util.scratch()));
         try util.putInt(&o, "restartCount", 0);
         return o;
     }
@@ -221,7 +222,7 @@ pub const RuntimeState = struct {
         if (!fs.exists(self.path)) return self.empty();
         var parsed = fs.readJson(self.alloc, self.path) catch return StateError.ContractViolation;
         defer parsed.deinit();
-        var v = try util.clone(self.alloc, parsed.value);
+        var v = try util.clone(util.scratch(), parsed.value);
         if (!util.isObj(v)) return StateError.ContractViolation;
         const schema = util.getInt(v, "schemaVersion") orelse return StateError.ContractViolation;
         if (schema < 1 or schema > 4) return StateError.ContractViolation;

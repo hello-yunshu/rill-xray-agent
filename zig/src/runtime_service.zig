@@ -1438,12 +1438,15 @@ pub const RuntimeService = struct {
 
     // ------------------------------------------------------------ access log
 
-    pub fn logAccess(self: *RuntimeService, creds: ipc.Creds, method: ?[]const u8, ok: bool) void {
+    /// Access log line. `alloc` must be the connection arena: this runs outside
+    /// `handle()`, so the request allocator is not installed and a process
+    /// allocator here would leak one tree per request.
+    pub fn logAccess(self: *RuntimeService, alloc: Allocator, creds: ipc.Creds, method: ?[]const u8, ok: bool) void {
         if (fs.fileSize(self.access_log) catch 0 > ACCESS_LOG_BYTES) {
-            const old = std.fmt.allocPrint(self.reqAlloc(), "{s}.old", .{self.access_log}) catch return;
+            const old = std.fmt.allocPrint(alloc, "{s}.old", .{self.access_log}) catch return;
             fs.rename(self.access_log, old) catch {};
         }
-        var line = util.objAlloc(self.reqAlloc());
+        var line = util.objAlloc(alloc);
         util.putInt(&line, "ts", util.nowSeconds()) catch return;
         if (creds.available) {
             util.putInt(&line, "pid", creds.pid) catch {};
@@ -1456,8 +1459,8 @@ pub const RuntimeService = struct {
         }
         if (method) |m| util.putStr(&line, "method", m) catch {} else util.put(&line, "method", .null) catch {};
         util.putBool(&line, "ok", ok) catch {};
-        const body = util.pyJsonDumps(self.reqAlloc(), line) catch return;
-        const data = std.fmt.allocPrint(self.reqAlloc(), "{s}\n", .{body}) catch return;
+        const body = util.pyJsonDumps(alloc, line) catch return;
+        const data = std.fmt.allocPrint(alloc, "{s}\n", .{body}) catch return;
         const f = fs.openAppendNoFollow(self.access_log, 0o600) catch return;
         defer f.close();
         f.writeAll(data) catch return;

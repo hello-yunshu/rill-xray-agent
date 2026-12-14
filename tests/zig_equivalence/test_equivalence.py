@@ -58,9 +58,11 @@ def run_py_clocked(script, args, now=FIXED_NOW):
                           text=True, env=py_env())
 
 
-def run_zig(script, args, now=FIXED_NOW):
+def run_zig(script, args, now=FIXED_NOW, extra_env=None):
     env = dict(os.environ)
     env['RILL_TEST_NOW_EPOCH_SECONDS'] = str(now)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run([str(script)] + [str(a) for a in args],
                           capture_output=True, text=True, env=env)
 
@@ -249,7 +251,16 @@ class Equivalence(unittest.TestCase):
             for d in ('pyspool', 'zgspool'):
                 (base / d).mkdir(parents=True)
             py = run_py_clocked(PY_CLI['apply'], pargs)
-            zig = run_zig(ZIG_CLI['apply'], zargs)
+            # The native executor is an experimental artifact: it must refuse to
+            # run as the production apply service (RX-11), and only behaves like
+            # the Python executor behind an explicit opt-in.
+            guarded = run_zig(ZIG_CLI['apply'], zargs)
+            self.assertEqual(guarded.returncode, 78)
+            self.assertEqual(json.loads(guarded.stdout)['status'],
+                             'not-a-production-executor')
+            self.assertEqual(sorted(p.name for p in (base / 'zgspool').iterdir()), [])
+            zig = run_zig(ZIG_CLI['apply'], zargs,
+                          extra_env={'RILL_NATIVE_APPLY_EXPERIMENTAL': '1'})
             self.assertEqual(py.returncode, zig.returncode)
             self.assertEqual(json.loads(py.stdout), json.loads(zig.stdout))
             self.assertEqual(json.loads(zig.stdout)['blockedBy'],

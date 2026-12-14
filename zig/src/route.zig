@@ -757,14 +757,14 @@ pub const RouteHistory = struct {
 
     pub fn read(self: *RouteHistory, limit: usize) ![]util.Value {
         if (!fs.isFileNoFollow(self.path)) return &[_]util.Value{};
-        const data = fs.readFileAlloc(self.alloc, self.path, 64 * 1024 * 1024) catch return &[_]util.Value{};
-        var lines = std.array_list.Managed([]const u8).init(self.alloc);
+        const data = fs.readFileAlloc(util.scratch(), self.path, 64 * 1024 * 1024) catch return &[_]util.Value{};
+        var lines = std.array_list.Managed([]const u8).init(util.scratch());
         var it = std.mem.splitScalar(u8, data, '\n');
         while (it.next()) |line| if (line.len > 0) try lines.append(line);
         const start = if (lines.items.len > limit) lines.items.len - limit else 0;
-        var out = std.array_list.Managed(util.Value).init(self.alloc);
+        var out = std.array_list.Managed(util.Value).init(util.scratch());
         for (lines.items[start..]) |line| {
-            const parsed = util.parse(self.alloc, line) catch continue;
+            const parsed = util.parse(util.scratch(), line) catch continue;
             try out.append(parsed.value);
         }
         return out.toOwnedSlice();

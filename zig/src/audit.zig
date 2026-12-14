@@ -109,14 +109,23 @@ pub const AuditLog = struct {
     }
 
     fn refresh(self: *AuditLog) anyerror!void {
-        // Phase 1: rebuild the segment list from disk.
+        // Phase 1: rebuild the segment list from disk. verify() runs on every
+        // health check, so the previous name allocations are released first -
+        // otherwise each verification would leak one name per segment.
+        for (self.segments.items) |seg| self.alloc.free(seg.name);
         self.segments.clearRetainingCapacity();
         const names = fs.listNames(self.alloc, self.root) catch return Error.Io;
+        // Ownership of the accepted names moves into self.segments; only the
+        // rejected ones are released here.
         var seg_names = std.array_list.Managed([]const u8).init(self.alloc);
         defer seg_names.deinit();
         for (names) |n| {
             const name: []const u8 = n;
-            if (parseSegmentNumber(name) != null) try seg_names.append(name);
+            if (parseSegmentNumber(name) != null) {
+                try seg_names.append(name);
+            } else {
+                self.alloc.free(n);
+            }
         }
         std.mem.sort([]const u8, seg_names.items, {}, struct {
             fn lt(_: void, a: []const u8, b: []const u8) bool {
@@ -205,7 +214,7 @@ pub const AuditLog = struct {
         var prev: [64]u8 = GENESIS;
         for (self.segments.items) |seg| {
             const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, seg.name });
-            const data = fs.readFileAlloc(self.alloc, path, 256 * 1024 * 1024) catch return Error.Io;
+            const data = fs.readFileAlloc(util.scratch(), path, 256 * 1024 * 1024) catch return Error.Io;
             var lines = std.array_list.Managed([]const u8).init(a);
             try splitLines(a, data, &lines);
             for (lines.items) |line| {
@@ -256,19 +265,20 @@ pub const AuditLog = struct {
         now: i64,
     ) anyerror!util.Value {
         const st = try self.achainHead();
-        var e = util.objAlloc(self.alloc);
+        var e = util.objAlloc(util.scratch());
         try util.putInt(&e, "schemaVersion", 1);
         try util.putInt(&e, "sequence", st.sequence + 1);
-        try util.putStr(&e, "eventType", try self.alloc.dupe(u8, event_type));
+        const scratch = util.scratch();
+        try util.putStr(&e, "eventType", try scratch.dupe(u8, event_type));
         try util.putInt(&e, "timestampEpochSeconds", now);
-        try util.putStr(&e, "actorType", try self.alloc.dupe(u8, actor_type));
-        try util.putStr(&e, "actorId", try self.alloc.dupe(u8, actor_id));
-        const cloned = try util.clone(self.alloc, details);
-        const redacted = try util.redact(self.alloc, cloned, "");
+        try util.putStr(&e, "actorType", try scratch.dupe(u8, actor_type));
+        try util.putStr(&e, "actorId", try scratch.dupe(u8, actor_id));
+        const cloned = try util.clone(util.scratch(), details);
+        const redacted = try util.redact(scratch, cloned, "");
         try util.put(&e, "details", redacted);
-        try util.putStr(&e, "previousEventHash", try self.alloc.dupe(u8, &st.hash));
-        const hex = try util.digestHex(self.alloc, e);
-        try util.putStr(&e, "eventHash", try self.alloc.dupe(u8, &hex));
+        try util.putStr(&e, "previousEventHash", try scratch.dupe(u8, &st.hash));
+        const hex = try util.digestHex(scratch, e);
+        try util.putStr(&e, "eventHash", try scratch.dupe(u8, &hex));
         return e;
     }
 
@@ -294,14 +304,14 @@ pub const AuditLog = struct {
     pub fn reserve(self: *AuditLog, event: util.Value) anyerror!util.Value {
         var lock = try fs.FileLock.acquire(self.lock_path);
         defer lock.release();
-        const line = try util.canonicalAlloc(self.alloc, event);
+        const line = try util.canonicalAlloc(util.scratch(), event);
         const line_len = line.len + 1;
         if (self.total_size + line_len > self.total_bytes) return Error.CapacityExhausted;
-        var intent = util.objAlloc(self.alloc);
+        var intent = util.objAlloc(util.scratch());
         try util.putInt(&intent, "schemaVersion", 1);
         try util.put(&intent, "event", event);
-        const body = try util.canonicalAlloc(self.alloc, intent);
-        const with_nl = try std.fmt.allocPrint(self.alloc, "{s}\n", .{body});
+        const body = try util.canonicalAlloc(util.scratch(), intent);
+        const with_nl = try std.fmt.allocPrint(util.scratch(), "{s}\n", .{body});
         // The intent does not need its own fsync: a crash before the segment
         // fsync simply leaves no committed event, and a crash after it leaves a
         // complete segment tail that reconcile()/incremental verify accepts.
@@ -388,7 +398,7 @@ pub const AuditLog = struct {
     }
 
     fn writeHead(self: *AuditLog, seq: i64, hash: []const u8) anyerror!void {
-        var o = util.objAlloc(self.alloc);
+        var o = util.objAlloc(util.scratch());
         try util.putInt(&o, "schemaVersion", 1);
         try util.putInt(&o, "sequence", seq);
         try util.putStr(&o, "headHash", hash);
@@ -442,7 +452,7 @@ pub const AuditLog = struct {
 
     fn appendSegment(self: *AuditLog, event: util.Value, e_hash: []const u8, e_seq: i64) anyerror!void {
         _ = e_seq;
-        const line = try util.canonicalAlloc(self.alloc, event);
+        const line = try util.canonicalAlloc(util.scratch(), event);
         const line_len = line.len + 1;
         if (self.total_size + line_len > self.total_bytes) return Error.CapacityExhausted;
         var target_name: []const u8 = undefined;

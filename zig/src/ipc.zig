@@ -235,10 +235,10 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
     }
 
     while (!stop_requested.load(.acquire)) {
-        var poll_fds = [_]std.posix.pollfd{.{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 }};
-        const ready = std.posix.poll(&poll_fds, 1000) catch 0;
+        var poll_fds = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        const ready = pollOnce(&poll_fds, 250) catch 0;
         if (ready == 0) continue;
-        if (poll_fds[0].revents & std.posix.POLL.IN == 0) continue;
+        if (poll_fds[0].revents & linux.POLL.IN == 0) continue;
         const conn = acceptOne(fd) catch continue;
         if (stop_requested.load(.acquire)) {
             _ = linux.close(conn);
@@ -271,6 +271,15 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
             continue;
         };
         t.detach();
+    }
+}
+
+fn pollOnce(fds: []linux.pollfd, timeout_ms: i32) !usize {
+    const rc = linux.poll(fds.ptr, @intCast(fds.len), timeout_ms);
+    switch (linux.errno(rc)) {
+        .SUCCESS => return rc,
+        .INTR => return 0,
+        else => return error.PollFailed,
     }
 }
 

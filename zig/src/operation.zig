@@ -122,7 +122,7 @@ pub const OperationLog = struct {
         if (fs.exists(state_path)) {
             var parsed = fs.readJson(self.alloc, state_path) catch return OpError.OperationError;
             defer parsed.deinit();
-            loaded = try util.clone(self.alloc, parsed.value);
+            loaded = try util.clone(util.scratch(), parsed.value);
         } else {
             loaded = default_state;
         }
@@ -131,7 +131,7 @@ pub const OperationLog = struct {
         if (outcome.idempotent) {
             return .{ .operation_id = null, .result = outcome.result, .audit_event_hash = null };
         }
-        const pending_ledger = outcome.pending_ledger orelse util.arrAlloc(self.alloc);
+        const pending_ledger = outcome.pending_ledger orelse util.arrAlloc(util.scratch());
         try self.validateLedgerMutations(pending_ledger);
         const post_sha = try self.dictSha(state);
 
@@ -141,7 +141,7 @@ pub const OperationLog = struct {
             _ = try a.reserve(ev);
             event = ev;
         }
-        var intent = util.objAlloc(self.alloc);
+        var intent = util.objAlloc(util.scratch());
         try util.putInt(&intent, "schemaVersion", 1);
         try util.putStr(&intent, "operationId", op_id);
         try util.putStr(&intent, "kind", kind);
@@ -170,7 +170,7 @@ pub const OperationLog = struct {
             }
             try fault(FAULT_AUDIT);
         }
-        var terminal = util.objAlloc(self.alloc);
+        var terminal = util.objAlloc(util.scratch());
         try util.putInt(&terminal, "schemaVersion", 1);
         try util.putStr(&terminal, "operationId", op_id);
         try util.putStr(&terminal, "kind", kind);
@@ -269,7 +269,8 @@ pub const OperationLog = struct {
     }
 
     fn unresolvedEntry(self: *OperationLog, intent_name: []const u8, err: anyerror) !util.Value {
-        var o = util.objAlloc(self.alloc);
+        _ = self;
+        var o = util.objAlloc(util.scratch());
         const op_id = if (util.startsWith(intent_name, "op-") and util.endsWith(intent_name, ".intent.json"))
             intent_name["op-".len .. intent_name.len - ".intent.json".len]
         else
@@ -313,7 +314,7 @@ pub const OperationLog = struct {
         const pre_sha = util.getStr(intent, "preStateSha256") orelse return OpError.OperationError;
         const post_sha = util.getStr(intent, "postStateSha256") orelse return OpError.OperationError;
         const kind = util.getStr(intent, "kind") orelse "unknown";
-        const mutations = util.get(intent, "ledgerMutations") orelse util.arrAlloc(self.alloc);
+        const mutations = util.get(intent, "ledgerMutations") orelse util.arrAlloc(util.scratch());
         const has_ledger = switch (mutations) {
             .array => |a| a.items.len > 0,
             else => false,
@@ -411,7 +412,7 @@ pub const OperationLog = struct {
     }
 
     fn finish(self: *OperationLog, op_id: []const u8, kind: []const u8) !void {
-        var t = util.objAlloc(self.alloc);
+        var t = util.objAlloc(util.scratch());
         try util.putInt(&t, "schemaVersion", 1);
         try util.putStr(&t, "operationId", op_id);
         try util.putStr(&t, "kind", kind);
