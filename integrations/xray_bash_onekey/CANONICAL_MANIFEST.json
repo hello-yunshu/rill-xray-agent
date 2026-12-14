@@ -1,8 +1,8 @@
 {
-  "bundleSha256": "94c02f86d3da87e092d3a48631228f717ff809e6e174f3d53b914835124d24b6",
+  "bundleSha256": "737da77f34db85eea1cd7de0a76ff7ef8eb12dcd5b6423c068ad5ae3036731cb",
   "canonicalDigest": "f896af5bd601be29800f8323e0647df7199a42107253e71340f929fc0599f50d",
   "files": {
-    "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz": "94c02f86d3da87e092d3a48631228f717ff809e6e174f3d53b914835124d24b6",
+    "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz": "737da77f34db85eea1cd7de0a76ff7ef8eb12dcd5b6423c068ad5ae3036731cb",
     "repository_files/rill_payload/PROVENANCE/upstream.json": "708566d07043ee6c2e0ace11bfdfe739488d28378f63d111b01f7dd7e1fb13ad",
     "repository_files/rill_payload/bin/rill-xray-agent": "2fa2d791bc2dd9999f83ab99dd9f137b209b883cb4615ee12a6b4269e43d3f08",
     "repository_files/rill_payload/bin/rill-xray-agent-agent": "0fcc5a5ee59d567c167d0664b51141537d33e4f331d7b1ad65364726b104ffd9",
