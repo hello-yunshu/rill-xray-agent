@@ -22,12 +22,15 @@ FAIL=0
 check() {
     local label=$1
     shift
-    if "$@" >/dev/null 2>&1; then
+    local out
+    if out=$("$@" 2>&1); then
         PASS=$((PASS + 1))
         echo "[PASS] $label"
     else
         FAIL=$((FAIL + 1))
         echo "[FAIL] $label"
+        # Keep the diagnostic line in the job log: a bare FAIL is not evidence.
+        printf '%s\n' "$out" | tail -3 | sed 's/^/       /'
     fi
 }
 check_log() {
@@ -138,20 +141,26 @@ ipc_closed_loop() {
     python3 - "$RUNTIME_SOCK" <<'PY'
 import json, socket, sys
 
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.settimeout(10)
-s.connect(sys.argv[1])
+path = sys.argv[1]
 
 def call(method, **body):
-    req = {'schemaVersion': 3, 'requestId': method, 'method': method}
-    req.update(body)
-    s.sendall((json.dumps(req) + '\n').encode())
-    buf = b''
-    while b'\n' not in buf:
-        chunk = s.recv(65536)
-        if not chunk:
-            break
-        buf += chunk
+    # One connection per request: the runtime serves one frame per connection.
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(10)
+    try:
+        s.connect(path)
+        req = {'schemaVersion': 3, 'requestId': method, 'method': method}
+        if body:
+            req['body'] = body
+        s.sendall((json.dumps(req) + '\n').encode())
+        buf = b''
+        while b'\n' not in buf:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    finally:
+        s.close()
     assert buf, f'{method}: empty response'
     return json.loads(buf.split(b'\n', 1)[0])
 
@@ -161,11 +170,11 @@ for method in ('health', 'config', 'diagnose', 'metrics'):
 did = 'zig-install-e2e-1'
 r = call('register', decisionId=did, capability='route',
          modelGeneration=7, createdAtEpochSeconds=1700000000)
-assert r.get('ok') is True and r['result']['status'] in ('registered', 'idempotent'), r
+assert r.get('ok') is True and r['result']['result']['status'] in ('registered', 'idempotent'), r
 r = call('rootResult', decisionId=did, result={'status': 'applied', 'detail': {'a': 1}})
 assert r.get('ok') is True, r
 r = call('feedback', decisionId=did, outcome='success')
-assert r.get('ok') is True and r.get('result', {}).get('accepted') is True, r
+assert r.get('ok') is True and r['result']['result'].get('accepted') is True, r
 r = call('inspect', decisionId=did)
 assert r.get('ok') is True, r
 print('ipc-closed-loop-ok')

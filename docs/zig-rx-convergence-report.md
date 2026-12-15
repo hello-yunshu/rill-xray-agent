@@ -50,8 +50,10 @@ ready 状态，不执行 merge、不打 Tag、不发 Release、不动下游。
 3. **临时路径/key 走进程分配器**：ledger `pathFor`、audit 段路径、`pending` 的 key、
    `RouteHistory.prune()` 的全量读缓冲。统一改为请求 arena / 局部 arena。
 4. **每请求新建 arena**：改为有界 `ArenaPool`（上限 8，`reset(.retain_capacity)` 复用）。
-5. **长期缓存无上限**：`pending` 登记表新增 `--max-pending`（默认 4096）与
-   `--pending-ttl-seconds`（默认 86400，最旧优先失效）；`completed` 仍受
+5. **长期缓存无上限**：`pending` 登记表改为**有界准入**（`--max-pending`，默认 4096）：
+   容量满时新身份被拒绝并返回 `pendingCapacityExhausted`，已在册的决策仍可完成、幂等重试
+   仍成功；**不再有任何静默淘汰**（旧实现的 TTL 最旧优先删除已删除，参数也已移除，因为它
+   会让同一 Decision ID 换身份重新注册并掩盖未完成的宿主副作用）。`completed` 仍受
    `--max-completed`；路由历史按 `max_entries` 裁剪且不再每次 append 都重读整份日志。
 
 实测（`scripts/soak_ipc.py`，`/proc/<pid>/status` + `/proc/<pid>/fd` 采样）：
@@ -63,8 +65,9 @@ ready 状态，不执行 merge、不打 Tag、不发 Release、不动下游。
 | 12 小时稳定（2 并发，300 s 采样） | 进行中 | — | 运行中 RSS 约 18.6 MB 平稳 | — | — | 3 | — |
 
 说明：预热段是 arena/审计段表的高水位；稳态斜率为 0（并发场景为负），即“有界高水位 +
-无无界增长”。`pending` 触顶后会淘汰最旧条目，状态文件稳定在约 720 kB（4096 条上限），
-实测 5000→7000 次期间 RSS 不再随请求增长（19.3 MB → 20.5 MB）。
+无无界增长”。`pending` 触顶后**拒绝**新注册（不淘汰在册条目），状态文件大小因此有上限。
+12 小时曲线的正式结论以 `--report-json` 的 `completed` 标记为准；本文件不把“已启动”写成
+“已完成”。
 退出泄漏报告只剩启动期的个位数小对象（此前每请求约 2 个）。
 
 审计链完整性没有降级：`health` 仍然每次全量 `verify()`，并发下由互斥串行化，
