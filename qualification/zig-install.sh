@@ -65,6 +65,7 @@ BOOTSTRAP=${BOOTSTRAP:-/repo/integrations/xray_bash_onekey/repository_files/scri
 IPC_CLIENT=${IPC_CLIENT:-/repo/qualification/zig-ipc-client.py}
 EXPECT_COMMIT=${EXPECT_COMMIT:-}
 FROZEN=${FROZEN:-0}
+FROZEN_COPY=${FROZEN_COPY:-}
 SERVICE=rill-xray-agent-runtime.service
 CFG=/etc/rill-xray-agent/config.json
 RECORD=/etc/rill-xray-agent/implementation.json
@@ -280,8 +281,8 @@ frozen_bundle_sha() {
     [[ "$(sha256sum "$BUNDLE" | awk '{print $1}')" == "$BUNDLE_SHA" ]]
 }
 frozen_copies_identical() {
-    [[ -n "${SRC:-}" ]] || return 1
-    cmp -s "$BUNDLE" "$SRC/../repository_files/assets/rill-xray-agent-xray-bundle.tar.gz"
+    [[ -n "$FROZEN_COPY" && -f "$FROZEN_COPY" ]] || return 1
+    cmp -s "$BUNDLE" "$FROZEN_COPY"
 }
 if [[ "$FROZEN" == 1 ]]; then
     # Item 4: the artifact under test must be the one committed to the repo,

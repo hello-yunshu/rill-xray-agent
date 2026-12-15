@@ -194,6 +194,7 @@ jobs:
             -e BUNDLE="/repo/$BUNDLE_REL" \
             -e BUNDLE_SHA="$(cat /tmp/frozen.sha)" \
             -e FROZEN=1 \
+            -e FROZEN_COPY="/repo/integrations/xray_bash_onekey/repository_files/assets/rill-xray-agent-xray-bundle.tar.gz" \
             -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
             -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
             zigfrozen bash /repo/qualification/zig-install.sh
