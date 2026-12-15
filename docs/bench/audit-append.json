@@ -1,0 +1,130 @@
+{
+  "cases": [
+    {
+      "events": 0,
+      "generationMs": 13.0,
+      "python": {
+        "appends": 20,
+        "maxMs": 7.8963,
+        "meanMs": 7.1558,
+        "p50Ms": 7.1093,
+        "p95Ms": 7.8963,
+        "totalMs": 143.116
+      },
+      "zigLegacy": {
+        "appends": 20,
+        "events": 0,
+        "maxMs": 12.6009,
+        "meanMs": 10.1437,
+        "p50Ms": 10.5772,
+        "p95Ms": 12.6009,
+        "totalMs": 202.874
+      },
+      "zigOptimized": {
+        "appends": 20,
+        "events": 0,
+        "maxMs": 9.3673,
+        "meanMs": 7.7279,
+        "p50Ms": 7.5817,
+        "p95Ms": 9.3673,
+        "totalMs": 154.558
+      }
+    },
+    {
+      "events": 1000,
+      "generationMs": 348.6,
+      "python": {
+        "appends": 20,
+        "maxMs": 28.0858,
+        "meanMs": 20.4941,
+        "p50Ms": 19.4024,
+        "p95Ms": 28.0858,
+        "totalMs": 409.882
+      },
+      "verifyPython": {
+        "events": 1000,
+        "ms": 9.685,
+        "verify": "full"
+      },
+      "verifyZigFull": {
+        "ms": 68.837,
+        "verify": "full"
+      },
+      "verifyZigIncremental": {
+        "ms": 1.717,
+        "verify": "incremental"
+      },
+      "zigLegacy": {
+        "appends": 20,
+        "events": 1000,
+        "maxMs": 307.6051,
+        "meanMs": 266.4969,
+        "p50Ms": 264.0833,
+        "p95Ms": 307.6051,
+        "totalMs": 5329.937
+      },
+      "zigOptimized": {
+        "appends": 20,
+        "events": 1000,
+        "maxMs": 9.8124,
+        "meanMs": 8.7352,
+        "p50Ms": 8.7999,
+        "p95Ms": 9.8124,
+        "totalMs": 174.704
+      }
+    },
+    {
+      "events": 10000,
+      "generationMs": 4117.1,
+      "python": {
+        "appends": 20,
+        "maxMs": 134.2898,
+        "meanMs": 123.7507,
+        "p50Ms": 122.7581,
+        "p95Ms": 134.2898,
+        "totalMs": 2475.014
+      },
+      "verifyPython": {
+        "events": 10000,
+        "ms": 95.978,
+        "verify": "full"
+      },
+      "verifyZigFull": {
+        "ms": 599.371,
+        "verify": "full"
+      },
+      "verifyZigIncremental": {
+        "ms": 1.575,
+        "verify": "incremental"
+      },
+      "zigLegacy": {
+        "appends": 20,
+        "events": 10000,
+        "maxMs": 2858.4283,
+        "meanMs": 2723.2144,
+        "p50Ms": 2723.0628,
+        "p95Ms": 2858.4283,
+        "totalMs": 54464.289
+      },
+      "zigOptimized": {
+        "appends": 20,
+        "events": 10000,
+        "maxMs": 8.6297,
+        "meanMs": 7.8005,
+        "p50Ms": 7.614,
+        "p95Ms": 8.6297,
+        "totalMs": 156.01
+      }
+    }
+  ],
+  "environment": {
+    "appendsPerCase": 20,
+    "filesystem": "/tmp/zx-bench-vbkx5z9e",
+    "fixedNow": 1700000000,
+    "host": "team-5-hld8p",
+    "kernel": "6.18.5",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "zig": "0.14.1"
+  }
+}

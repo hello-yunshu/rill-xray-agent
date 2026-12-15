@@ -1,0 +1,70 @@
+{
+  "environment": {
+    "host": "team-5-hld8p",
+    "kernel": "6.18.5",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "rounds": {
+      "chain10k": 40,
+      "empty": 200
+    }
+  },
+  "scenarios": {
+    "chain10k": {
+      "python": {
+        "firstHealthMs": 88.1454,
+        "health": {
+          "maxMs": 131.6288,
+          "meanMs": 92.5397,
+          "n": 39,
+          "p50Ms": 89.5799,
+          "p95Ms": 113.4434
+        },
+        "idleRssKb": 22820,
+        "rssAfterRequestsKb": 18896,
+        "startupMs": 119.072
+      },
+      "zig": {
+        "firstHealthMs": 562.5366,
+        "health": {
+          "maxMs": 2.0203,
+          "meanMs": 1.6509,
+          "n": 39,
+          "p50Ms": 1.6369,
+          "p95Ms": 1.8497
+        },
+        "idleRssKb": 1772,
+        "rssAfterRequestsKb": 5612,
+        "startupMs": 5.251
+      }
+    },
+    "empty": {
+      "python": {
+        "firstHealthMs": 5.6826,
+        "health": {
+          "maxMs": 5.8156,
+          "meanMs": 1.7424,
+          "n": 199,
+          "p50Ms": 1.6087,
+          "p95Ms": 2.3148
+        },
+        "idleRssKb": 23144,
+        "rssAfterRequestsKb": 16240,
+        "startupMs": 108.699
+      },
+      "zig": {
+        "firstHealthMs": 2.8349,
+        "health": {
+          "maxMs": 3.8431,
+          "meanMs": 1.8056,
+          "n": 199,
+          "p50Ms": 1.7341,
+          "p95Ms": 2.1695
+        },
+        "idleRssKb": 1768,
+        "rssAfterRequestsKb": 3324,
+        "startupMs": 5.188
+      }
+    }
+  }
+}

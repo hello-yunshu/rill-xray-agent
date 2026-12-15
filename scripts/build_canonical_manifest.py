@@ -3,10 +3,16 @@
 
 Single source of truth is this Rill repository. The manifest pins every
 payload file Xray consumes (payload mirrors, repository_files scripts,
-systemd units, bundle copies) plus the reproducible bundle digest, so a
-consumer (Xray CI) can byte-verify its installed tree against a pinned
-Rill commit. ``canonicalDigest`` is the runtime identity used by
-cross-repository automation; audit-only provenance is deliberately excluded.
+systemd units, native Zig payloads, bundle copies) plus the reproducible
+bundle digest, so a consumer (Xray CI) can byte-verify its installed tree
+against a pinned Rill commit. ``canonicalDigest`` is the runtime identity used
+by cross-repository automation; audit-only provenance is deliberately excluded.
+
+The distribution bundle is self-sufficient: it carries ``assets/zig/<triple>``
+for the three supported targets (exact whitelist: ``manifest.json``,
+``SHA256SUMS`` and the four production entrypoints). Without it the installer's
+default Zig implementation could never be installed from a real download, so
+the bundle contents are verified member-by-member here.
 
 Run: python3 scripts/build_canonical_manifest.py          # (re)write manifest
      python3 scripts/build_canonical_manifest.py --check  # verify tree matches
@@ -14,9 +20,9 @@ Run: python3 scripts/build_canonical_manifest.py          # (re)write manifest
 import argparse
 import gzip
 import hashlib
+import importlib.util
 import io
 import json
-import re
 import subprocess
 import tarfile
 from pathlib import Path
@@ -40,9 +46,33 @@ CANONICAL_DERIVED_PATHS = frozenset({
     "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz",
 })
 
+# Native payload contract (shared with the shipped validator).
+NATIVE_TRIPLES = ("x86_64-linux-musl", "aarch64-linux-musl", "arm-linux-musleabihf")
+NATIVE_ENTRYPOINTS = (
+    "rill-xray-agent-agent",
+    "rill-xray-agent-auto-evaluate",
+    "rill-xray-agent-root-policy",
+    "rill-xray-agent-runtime",
+)
+NATIVE_META = ("manifest.json", "SHA256SUMS")
+NATIVE_BUNDLE_PREFIX = "assets/zig"
+NATIVE_VALIDATOR = REPO_FILES / "scripts" / "native_payload_check.py"
+
+
+def native_members(triple: str) -> list[tuple[str, int]]:
+    """Exact whitelist of files shipped for one architecture."""
+    members = [(name, 0o644) for name in NATIVE_META]
+    members += [(f"bin/{name}", 0o755) for name in NATIVE_ENTRYPOINTS]
+    return members
+
+
+def native_root(triple: str) -> Path:
+    return ASSETS_DIR / "zig" / triple
+
+
 # Top-level source dirs that must be byte-identical to their payload mirrors.
 MIRROR_PAIRS = [
-    (ROOT / "python/rill_xray_agent", REPO_FILES / "rill_payload/python/rill_xray_agent"),
+    (ROOT / "python" / "rill_xray_agent", REPO_FILES / "rill_payload/python/rill_xray_agent"),
     (ROOT / "bin", REPO_FILES / "rill_payload/bin"),
     (ROOT / "config", REPO_FILES / "rill_payload/config"),
     (ROOT / "systemd", REPO_FILES / "rill_payload/systemd"),
@@ -94,18 +124,54 @@ def build_bundle() -> bytes:
             )
             for p in files:
                 rel = p.relative_to(base).as_posix()
-                data = canonical_content(p.read_bytes())
-                info = tarfile.TarInfo(f"{top}/{rel}")
-                info.size = len(data)
-                info.mtime = 0
-                member = f"{top}/{rel}"
-                info.mode = git_modes.get(member, p.stat().st_mode & 0o7777)
-                info.uid = info.gid = 0
-                tar.addfile(info, io.BytesIO(data))
+                _add_member(tar, f"{top}/{rel}", p.read_bytes(),
+                            git_modes.get(f"{top}/{rel}", p.stat().st_mode & 0o7777))
+        # Native payloads: explicit per-architecture whitelist, never a whole
+        # assets tree (no bundle copy, no research binaries, no caches).
+        for triple in NATIVE_TRIPLES:
+            base = native_root(triple)
+            for rel, mode in native_members(triple):
+                path = base / rel
+                if not path.is_file():
+                    raise SystemExit(f"native payload missing: {path}")
+                _add_member(tar, f"{NATIVE_BUNDLE_PREFIX}/{triple}/{rel}", path.read_bytes(), mode)
     out = io.BytesIO()
     with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=9, mtime=0) as gz:
         gz.write(raw.getvalue())
     return out.getvalue()
+
+
+def _add_member(tar: tarfile.TarFile, name: str, data: bytes, mode: int) -> None:
+    data = canonical_content(data)
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    info.mtime = 0
+    info.mode = mode
+    info.uid = info.gid = 0
+    tar.addfile(info, io.BytesIO(data))
+
+
+def expected_bundle_members() -> set[str]:
+    raws = subprocess_check([
+        "git", "ls-files", "--", *(REPO_FILES.relative_to(ROOT).as_posix() + "/" + top for top in BUNDLE_TOPS)
+    ]).splitlines()
+    prefix = REPO_FILES.relative_to(ROOT).as_posix() + "/"
+    names = {
+        rel.removeprefix(prefix) for rel in raws
+        if Path(rel).name not in BUNDLE_EXCLUDE
+    }
+    for triple in NATIVE_TRIPLES:
+        names |= {f"{NATIVE_BUNDLE_PREFIX}/{triple}/{rel}" for rel, _mode in native_members(triple)}
+    return names
+
+
+def load_validator():
+    spec = importlib.util.spec_from_file_location("native_payload_check", NATIVE_VALIDATOR)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load {NATIVE_VALIDATOR}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def hash_tree(root: Path, key_prefix: str, out: dict[str, str]) -> None:
@@ -132,6 +198,33 @@ def canonical_digest(files: dict[str, str]) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return sha_bytes(encoded)
+
+
+def source_digest() -> str:
+    sys_path = str(ROOT / "scripts")
+    import sys
+    if sys_path not in sys.path:
+        sys.path.insert(0, sys_path)
+    from zig_source_digest import digest
+    return digest()
+
+
+def native_payloads() -> dict:
+    validator = load_validator()
+    payloads = {}
+    for triple in NATIVE_TRIPLES:
+        root = native_root(triple)
+        # Same strict validator the installer runs: schema, allowlist,
+        # uniqueness, sizes, digests, ELF class/endianness/machine, ARM
+        # hard-float, static linkage.
+        validator.stage(str(root), triple, None, "", "")
+        manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+        payloads[triple] = {
+            "sourceSha256": manifest["sourceSha256"],
+            "buildCommit": manifest["buildCommit"],
+            "files": {entry["name"]: entry["sha256"] for entry in manifest["files"]},
+        }
+    return payloads
 
 
 def compute_manifest() -> dict:
@@ -167,6 +260,12 @@ def compute_manifest() -> dict:
         if not base.exists():
             continue
         hash_tree(base, f"repository_files/{top}/", files)
+    # Native payload identity: the exact files the bundle carries, plus the
+    # source closure digest that produced them.
+    for triple in NATIVE_TRIPLES:
+        base = native_root(triple)
+        for rel, _mode in native_members(triple):
+            files[f"native/zig/{triple}/{rel}"] = sha_bytes((base / rel).read_bytes())
     bundle = build_bundle()
     return {
         "schemaVersion": 1,
@@ -175,6 +274,7 @@ def compute_manifest() -> dict:
         # this manifest). Embedding it would be stale or self-referential.
         "bundleSha256": sha_bytes(bundle),
         "canonicalDigest": canonical_digest(files),
+        "nativePayloads": native_payloads(),
         "files": dict(sorted(files.items())),
     }
 
@@ -184,6 +284,8 @@ def manifest_entry_path(rel: str) -> Path:
         return ROOT / rel[len("source/"):]
     if rel.startswith("repository_files/"):
         return REPO_FILES / rel[len("repository_files/"):]
+    if rel.startswith("native/"):
+        return INTEGRATION / rel
     raise SystemExit(f"unexpected manifest key {rel}")
 
 
@@ -210,6 +312,26 @@ def check_bundle_copies(bundle_sha: str) -> None:
         raise SystemExit("two bundle copies differ (assets/ vs repository_files/assets/)")
     if sha_bytes(blobs[0]) != bundle_sha:
         raise SystemExit("bundle sha != canonical manifest bundleSha256")
+    _check_bundle_members(ASSETS_DIR / BUNDLE_NAME)
+
+
+def _check_bundle_members(bundle: Path) -> None:
+    """Every shipped member must be an expected regular file, nothing else."""
+    wanted = expected_bundle_members()
+    with tarfile.open(bundle, mode="r:gz") as tar:
+        seen: set[str] = set()
+        for member in tar.getmembers():
+            if not member.isfile():
+                raise SystemExit(f"bundle contains a non-regular member: {member.name}")
+            if member.name.startswith("/") or ".." in Path(member.name).parts:
+                raise SystemExit(f"bundle member escapes the extraction root: {member.name}")
+            if member.name in seen:
+                raise SystemExit(f"bundle contains a duplicate member: {member.name}")
+            seen.add(member.name)
+    if seen != wanted:
+        missing = sorted(wanted - seen)
+        extra = sorted(seen - wanted)
+        raise SystemExit(f"bundle member drift: missing={missing[:5]} extra={extra[:5]}")
 
 
 def verify() -> int:
@@ -225,10 +347,20 @@ def verify() -> int:
         raise SystemExit("bundle drift vs canonical manifest")
     if committed.get("canonicalDigest") != current["canonicalDigest"]:
         raise SystemExit("canonical digest drift vs canonical manifest")
+    expected_source = source_digest()
+    for triple, payload in current["nativePayloads"].items():
+        if payload["sourceSha256"] != expected_source:
+            raise SystemExit(
+                f"{triple}: payload sourceSha256 does not match the committed Zig source tree "
+                "(rebuild the payload with scripts/build_zig_targets.sh)"
+            )
+        if committed.get("nativePayloads", {}).get(triple) != payload:
+            raise SystemExit(f"{triple}: native payload identity drift vs canonical manifest")
     check_bundle_copies(committed["bundleSha256"])
     check_bootstrap_contract()
     print(f"canonical payload sync passed: {len(committed['files'])} files, "
-          f"bundle {committed['bundleSha256'][:12]}")
+          f"bundle {committed['bundleSha256'][:12]}, "
+          f"native payloads {len(current['nativePayloads'])} targets")
     return 0
 
 
