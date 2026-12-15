@@ -188,7 +188,9 @@ fn ancestorsAreDirectories(path: []const u8) bool {
     while (i <= path.len) : (i += 1) {
         if (i != path.len and path[i] != '/') continue;
         const part = path[0..i];
-        const st = fs.statNoFollow(part) catch return false;
+        // A component that does not exist yet cannot be a symlink: a missing
+        // RillML root is "nothing installed", not "unsafe path".
+        const st = (fs.statTry(part) catch return false) orelse continue;
         if (!std.os.linux.S.ISDIR(st.mode)) return false;
     }
     return true;

@@ -24,6 +24,7 @@ const AT = linux.AT;
 /// 0.17, so the "basic stats" mask (STATX_BASIC_STATS) is bit-cast directly.
 const STATX_BASIC: linux.STATX = @bitCast(@as(u32, 0x7ff));
 const STATX_TYPE_ONLY: linux.STATX = @bitCast(@as(u32, 0x1));
+const LOCK_SH: i32 = 1;
 const LOCK_EX: i32 = 2;
 const LOCK_NB: i32 = 4;
 const LOCK_UN: i32 = 8;

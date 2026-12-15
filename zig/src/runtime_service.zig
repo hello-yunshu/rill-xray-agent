@@ -37,11 +37,12 @@ pub const Config = struct {
     max_completed: i64 = 4096,
     /// Bound on unresolved registrations. Registration is bounded-admission:
     /// when the registry is full a NEW identity is rejected with
-    /// `pendingCapacityExhausted`, while existing decisions can still complete.
-    /// `--pending-ttl-seconds` is an observability threshold (stale count in
-    /// metrics/health); entries are never silently evicted (RX-E).
+    /// `pendingCapacityExhausted`, while existing decisions can still complete
+    /// and idempotent retries still succeed. Entries are never silently
+    /// evicted: an evicted identity would let the same Decision ID with a
+    /// different identity register again and would hide decisions whose host
+    /// side effects are still outstanding (RX-E).
     max_pending: i64 = 4096,
-    pending_ttl_seconds: i64 = 24 * 60 * 60,
     ledger_max_entries: i64 = 0,
     ledger_max_bytes: ?i64 = null,
     replay_protection_seconds: i64 = 21600,
@@ -115,7 +116,7 @@ pub const RuntimeService = struct {
         // Parameter bounds are validated once, at the trust boundary: a
         // negative or overflowing limit would otherwise disable a safety
         // bound silently (RX-E).
-        if (cfg.max_pending < 0 or cfg.pending_ttl_seconds < 0) return error.BadConfig;
+        if (cfg.max_pending < 0) return error.BadConfig;
         if (cfg.max_completed < 0 or cfg.max_concurrency == 0 or cfg.max_concurrency > ipc.MAX_WORKERS) return error.BadConfig;
         if (cfg.replay_protection_seconds < 0) return error.BadConfig;
         if (cfg.ledger_max_entries < 0 or (cfg.ledger_max_bytes orelse 0) < 0) return error.BadConfig;
@@ -137,7 +138,6 @@ pub const RuntimeService = struct {
             cfg.replay_protection_seconds,
         );
         self.state.max_pending = cfg.max_pending;
-        self.state.pending_ttl_seconds = cfg.pending_ttl_seconds;
         self.audit = try audit_mod.AuditLog.initLazy(alloc, audit_dir);
         self.ops = try op_mod.OperationLog.init(alloc, ops_dir, self.audit, &self.state.ledger);
         const ops_report = try self.ops.recover();
@@ -1184,10 +1184,6 @@ pub const RuntimeService = struct {
         const completed = state_mod.RuntimeState.completedMap(&s);
         var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "pending", @intCast(pending.count()));
-        // Stale (older than --pending-ttl-seconds) unresolved registrations are
-        // reported, never deleted: see state.countStalePending.
-        try util.putInt(&o, "pendingStale", @intCast(state_mod.countStalePending(pending, self.state.pending_ttl_seconds, util.nowSeconds())));
-        try util.putInt(&o, "pendingCapacity", self.state.max_pending);
         try util.putInt(&o, "completed", @intCast(completed.count()));
         const closed = self.state.ledger.count();
         try util.putInt(&o, "closed", closed);

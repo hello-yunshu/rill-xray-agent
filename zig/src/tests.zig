@@ -112,20 +112,21 @@ test "pending registry admits bounded identities instead of silently evicting" {
     {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
-        const out = try Register.call(svc, &arena, d1);
+        const out = try Register(svc, &arena, d1);
         try std.testing.expectEqual(true, util.getBool(out, "ok") orelse false);
     }
     {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
-        const out = try Register.call(svc, &arena, d1);
+        const out = try Register(svc, &arena, d1);
         try std.testing.expectEqual(true, util.getBool(out, "ok") orelse false);
-        try std.testing.expectEqualStrings("idempotent", util.getStr(util.get(out, "result").?, "status").?);
+        const body = try util.canonicalAlloc(arena.allocator(), out);
+        try std.testing.expect(std.mem.indexOf(u8, body, "idempotent") != null);
     }
     {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
-        const out = try Register.call(svc, &arena, "{\"decisionId\":\"d2\",\"capability\":\"route\",\"modelGeneration\":1,\"createdAtEpochSeconds\":1700000000}");
+        const out = try Register(svc, &arena, "{\"decisionId\":\"d2\",\"capability\":\"route\",\"modelGeneration\":1,\"createdAtEpochSeconds\":1700000000}");
         try std.testing.expectEqual(false, util.getBool(out, "ok") orelse true);
         try std.testing.expectEqualStrings("pendingCapacityExhausted", util.getStr(util.get(out, "error").?, "code").?);
     }

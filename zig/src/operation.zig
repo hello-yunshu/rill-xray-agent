@@ -179,7 +179,9 @@ pub const OperationLog = struct {
         if (event) |ev| {
             // Durable audit reservation, now that the business intent exists and
             // can authorise it during recovery.
-            if (self.audit) |a| a.reserve(ev) catch return OpError.OperationError;
+            if (self.audit) |a| {
+                _ = a.reserve(ev) catch return OpError.OperationError;
+            }
         }
         fs.writeJson(self.alloc, state_path, state, 0o600) catch return OpError.Io;
         // The committed bytes are the state identity recovery reasons about:
@@ -516,6 +518,7 @@ fn randomHex(alloc: Allocator) ![]const u8 {
 
 fn writeIntent(root: []const u8, alloc: Allocator, op_id: []const u8, state_path: []const u8, pre: []const u8, post: []const u8, post_state: ?util.Value) !void {
     var intent = util.objAlloc(alloc);
+    try util.putInt(&intent, "schemaVersion", 1);
     try util.putStr(&intent, "operationId", op_id);
     try util.putStr(&intent, "kind", "routeApprove");
     try util.putStr(&intent, "statePath", state_path);

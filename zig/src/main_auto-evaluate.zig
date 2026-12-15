@@ -50,7 +50,7 @@ pub fn main(init: std.process.Init) !void {
     try util.putStr(&env, "method", "autoProduce");
     const body = try util.canonicalAlloc(alloc, env);
     const with_nl = try std.fmt.allocPrint(alloc, "{s}\n", .{body});
-    ipc.writeFrame(fd, with_nl);
+    _ = ipc.writeFrame(fd, with_nl);
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const frame = ipc.readFrame(arena.allocator(), fd) catch {

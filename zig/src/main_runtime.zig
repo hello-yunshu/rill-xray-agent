@@ -183,7 +183,6 @@ pub fn main(init: std.process.Init) !void {
         else if (util.eql(k, "--max-concurrency")) cfg.max_concurrency = try std.fmt.parseInt(u64, try need(args, &i), 10)
         else if (util.eql(k, "--max-completed")) cfg.max_completed = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--max-pending")) cfg.max_pending = try std.fmt.parseInt(i64, try need(args, &i), 10)
-        else if (util.eql(k, "--pending-ttl-seconds")) cfg.pending_ttl_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--ledger-max-entries")) cfg.ledger_max_entries = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--ledger-max-bytes")) cfg.ledger_max_bytes = try std.fmt.parseInt(i64, try need(args, &i), 10)
         else if (util.eql(k, "--replay-protection-seconds")) cfg.replay_protection_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10)
@@ -218,7 +217,7 @@ pub fn main(init: std.process.Init) !void {
     }
     // Bounds are checked before anything is created: a negative or overflowing
     // limit must be a usage error, never a silently disabled safety bound.
-    if (cfg.max_pending < 0 or cfg.pending_ttl_seconds < 0 or cfg.max_completed < 0) {
+    if (cfg.max_pending < 0 or cfg.max_completed < 0) {
         std.debug.print("rill-xray-agent-runtime: negative limits are not permitted\n", .{});
         return error.BadUsage;
     }

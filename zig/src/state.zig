@@ -183,13 +183,11 @@ pub const RuntimeState = struct {
     path: []const u8,
     lock_path: []const u8,
     max_completed: i64,
-    /// Upper bound on the pending-decision registry, and the age after which an
-    /// unresolved registration is invalidated. `pending` is authoritative
-    /// protocol state, but a daemon that never trims it grows without bound
-    /// (one entry per unresolved `register`), so both limits exist and are
-    /// configurable; 0 disables the corresponding limit.
+    /// Upper bound on the pending-decision registry. `pending` is
+    /// authoritative protocol state, and entries are never evicted: the bound
+    /// is enforced by bounded admission (a NEW identity is rejected when the
+    /// registry is full). 0 disables the bound.
     max_pending: i64,
-    pending_ttl_seconds: i64,
     ledger: ClosedLedger,
 
     pub fn init(
@@ -208,8 +206,7 @@ pub const RuntimeState = struct {
             .path = try alloc.dupe(u8, path),
             .lock_path = try std.fmt.allocPrint(alloc, "{s}/runtime-state.lock", .{fs.dirname(path)}),
             .max_completed = max_completed,
-            .max_pending = max_completed,
-            .pending_ttl_seconds = 24 * 60 * 60,
+            .max_pending = 4096,
             .ledger = l,
         };
     }
@@ -326,26 +323,6 @@ pub const RuntimeState = struct {
         return &cv.object;
     }
 };
-
-/// Count unresolved registrations older than `ttl_seconds` for observability.
-///
-/// Pending entries are NEVER silently evicted (RX-E): deleting an identity
-/// would let the same Decision ID with a different identity register again and
-/// would hide decisions whose host-side effects are still outstanding. Capacity
-/// is enforced by bounded admission at registration time instead, and a stale
-/// count is surfaced in health/metrics so an operator can see the backlog.
-pub fn countStalePending(pending: *std.json.ObjectMap, ttl_seconds: i64, now: i64) usize {
-    if (ttl_seconds <= 0) return 0;
-    var stale: usize = 0;
-    var it = pending.iterator();
-    while (it.next()) |e| {
-        const registered = util.getInt(e.value_ptr.*, "registeredAtEpochSeconds") orelse continue;
-        // A clock that moved backwards must not mark everything stale; only a
-        // strictly older registration counts.
-        if (registered < now - ttl_seconds) stale += 1;
-    }
-    return stale;
-}
 
 pub fn identityObject(alloc: Allocator, capability: []const u8, decision_id: []const u8, generation: i64, created: i64) !util.Value {
     var o = util.objAlloc(alloc);

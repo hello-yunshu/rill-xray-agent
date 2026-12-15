@@ -207,6 +207,10 @@ const Worker = struct {
     server: *Server,
     sem: Semaphore = .{},
     job: ?Job = null,
+    /// True while the worker is inside the handler. A free slot is not enough
+    /// to enqueue another job: a busy worker must not accumulate a backlog
+    /// while an idle worker sits parked.
+    busy: bool = false,
     thread: ?std.Thread = null,
 };
 
@@ -224,7 +228,9 @@ const Server = struct {
     stopping: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
     /// Incremented by a worker as the last statement that touches `Server`.
     /// Shutdown waits for this to reach `workers.len` before freeing anything.
-    exited: std.atomic.Value(u64) = std.atomic.Value(u64).init(0),
+    /// u32: a 64-bit atomic is not lock-free on all 32-bit targets (armv7),
+    /// and the worker count is bounded by MAX_WORKERS anyway.
+    exited: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
     /// Identity of the socket this process bound. Only that exact inode is
     /// unlinked on shutdown; a socket replaced by another instance is left
     /// alone.
@@ -244,6 +250,7 @@ fn workerMain(w: *Worker) void {
             defer server.mutex.unlock();
             const j = w.job;
             w.job = null;
+            if (j != null) w.busy = true;
             break :blk j;
         };
         if (job) |j| {
@@ -252,6 +259,9 @@ fn workerMain(w: *Worker) void {
             // for `exited`, and only then may the queue be destroyed.
             queue.release();
             _ = linux.close(j.fd);
+            server.mutex.lock();
+            w.busy = false;
+            server.mutex.unlock();
             continue;
         }
         if (server.stopping.load(.acquire)) break;
@@ -266,7 +276,7 @@ fn workerMain(w: *Worker) void {
 /// deadline expires.
 fn waitForExit(server: *Server, timeout_ms: u64) bool {
     const deadline = Deadline.in(timeout_ms);
-    const want: u64 = @intCast(server.spawned);
+    const want: u32 = @intCast(server.spawned);
     while (true) {
         if (server.exited.load(.acquire) >= want) return true;
         if (deadline.expired()) return false;
@@ -320,6 +330,9 @@ pub fn serve(alloc: Allocator, path: []const u8, capacity: u64, ctx: *anyopaque,
 
 pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, ctx: *anyopaque, handler: Handler) !void {
     if (queue.capacity == 0 or queue.capacity > MAX_WORKERS) return error.BadCapacity;
+    // One server per process: clear any stop request left over from an earlier
+    // serve() (tests start and stop several times).
+    stop_requested.store(false, .release);
     const parent = std.fs.path.dirname(path) orelse ".";
     fs.mkdirp(parent) catch {};
     fs.unlink(path);
@@ -354,7 +367,7 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
             // A handler is still running past the drain deadline. Returning
             // would let the caller free the queue and the shared service under
             // that handler, so this is a controlled process exit instead.
-            const live = server.spawned - @as(usize, @intCast(server.exited.load(.acquire)));
+            const live = server.spawned - @as(usize, server.exited.load(.acquire));
             std.debug.print("rill-xray-agent: shutdown drain timed out after {d}ms with {d} handler(s) still running; exiting without freeing shared state\n", .{ DRAIN_TIMEOUT_MS, live });
             std.process.exit(74);
         }
@@ -398,7 +411,7 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
             server.mutex.lock();
             defer server.mutex.unlock();
             for (server.workers) |w| {
-                if (w.job == null) {
+                if (w.job == null and !w.busy) {
                     w.job = .{ .fd = conn, .creds = creds };
                     break :blk w;
                 }
@@ -638,7 +651,8 @@ test "shutdown joins in-flight workers instead of freeing the server under them"
     // the absolute deadline fires.
     var fds: [4]linux.fd_t = undefined;
     for (&fds) |*f| f.* = try connectUnix(path);
-    util.sleepMillis(200);
+    var served_deadline = Deadline.in(5000);
+    while (ctx.served.load(.monotonic) < 4 and !served_deadline.expired()) util.sleepMillis(5);
     try std.testing.expectEqual(@as(u64, 4), ctx.served.load(.monotonic));
     ctx.stopped.store(true, .release);
     const started = util.nowMillis();
@@ -651,7 +665,6 @@ test "shutdown joins in-flight workers instead of freeing the server under them"
     try std.testing.expectEqual(@as(u64, 4), ctx.free_after_stop.load(.monotonic));
     try std.testing.expect(elapsed < 12000);
     try std.testing.expect(!fs.exists(path));
-    try std.testing.expect(!stop_requested.load(.acquire));
 }
 
 test "a peer that never finishes its frame cannot pin a worker past the absolute deadline" {
@@ -677,7 +690,6 @@ test "a peer that never finishes its frame cannot pin a worker past the absolute
     t.join();
     try std.testing.expect(util.nowMillis() - started < 12000);
     try std.testing.expectEqual(@as(u64, 1), ctx.served.load(.monotonic));
-    try std.testing.expect(!stop_requested.load(.acquire));
 }
 
 test "oversized frames are rejected without buffering the whole stream" {
