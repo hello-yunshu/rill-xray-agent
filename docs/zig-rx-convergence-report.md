@@ -12,11 +12,11 @@
 | 项 | 值 |
 | --- | --- |
 | 交付分支 | `trae/agent-edbe2550b44f4c36` |
-| 受验证代码提交 | `f4b7f4a`（三工作流全绿，见 §6） |
-| 最终 HEAD | 本报告所在提交（PR 首行），其后不再改变构建/测试输入 |
+| 受验证代码提交 | `d8bdf67`（Source Gates / PID1 Systemd / Zig Native 9 个 job 全绿，含 Frozen bundle） |
+| 最终 HEAD | 本报告所在提交（PR 首行）：仅追加基准 JSON 与本报告，不改变构建/测试输入 |
 | PR | https://github.com/hello-yunshu/rill-xray-agent/pull/29 |
-| 被测量二进制 | `assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime`，SHA-256 `74447f5a226369061db5bb0ddb758c60d05a4c2efa03b10dc3db83520f387cb4` |
-| 二进制↔源码绑定 | 载荷 manifest `sourceSha256 = cc6114f3e8ea…68aaad`，与当前 HEAD 的 `scripts/zig_source_digest.py` 完全一致；CI 另以 `buildCommit == $GITHUB_SHA`（完整 40 位）校验 |
+| 被测量二进制 | `assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime`，SHA-256 `9e4cc266b6cb6e5be4b9b8851da99dda1402d0a2e52e94eb7620aa68427b5f53` |
+| 二进制↔源码绑定 | 载荷 manifest `sourceSha256 = 0758ff8a6cd5…35b1c`，与当前 HEAD 的 `scripts/zig_source_digest.py` 完全一致；CI 另以 `buildCommit == $GITHUB_SHA`（完整 40 位）校验 |
 | Zig | 0.17.1（官方发布包 SHA-256 校验后安装），`ReleaseSafe` + 静态 musl |
 
 ## 2. 逐项关闭状态
@@ -28,7 +28,7 @@
 | RX-FINAL-03 drop-in 归属 | 关闭 | 只管理 `10-implementation.conf`（备份/回退/卸载/清理都只碰这一个文件），不再 `rm -rf .service.d`；目录仅在空时 `rmdir` | PID1 套件在安装、Zig→Zig 升级、切 Python、提交后失败回退、切回 Zig、普通卸载、purge 七个阶段后都校验运营方 `50-operator.conf` 字节不变 |
 | RX-FINAL-04 manifest/ELF 严格校验 | 关闭 | 新增随 bundle 分发的 `native_payload_check.py`：顶层字段 allowlist、入口 allowlist（4 个生产入口，研究用 `apply` 拒绝）、唯一性、路径、大小上限、SHA-256（与落地字节同 fd）、ELF class/endian/machine、ARM hard-float、无 `PT_INTERP`/`PT_DYNAMIC`、program header 边界、完整 40 位 `buildCommit`、64 位 `sourceSha256` | `tests/test_native_payload_manifest.py`：**32 passed + 8 subtests**（每条拒绝路径都有负向用例），CI `build+test` 两发行版均运行 |
 | RX-FINAL-05 RillML 消费端 | 关闭 | 锁获取失败不再降级为无锁读取；区分 `FileNotFound`（无安装态=未安装，有 `state.json`=`recovery-required`）、`EACCES`/IO/非普通文件/符号链接（`unavailable`）、锁被写者占用（有界 2 s 后 `recovery-required`，不永久阻塞 worker）、`runtimeApiVersion` 不兼容（`api-mismatch`）；共享锁内读取一致 state 与 binary | `zig build test` 27/27，含新增用例（缺锁+已安装、锁为目录、写者持锁超时、API 96 拒绝、恢复后可用）；未修改/未编译 rill-ml |
-| RX-FINAL-06 最终验收负载 | 关闭 | 无 12h soak、不复用旧数据、不 sleep 凑时长；`scripts/soak_ipc.py` 记录 VmHWM/线程/FD/成功率/p50-p95-p99/大小请求分布与 `completed`；`scripts/rx_boundaries.py` 做容量/重放/50 次启停 | 见 §4：100,000 顺序 0 失败；8/16/32 并发累计 24,000 次 0 失败；**3,600.4 s 真实混合负载 221,172 次 0 失败**；边界 fixture 全部 PASS |
+| RX-FINAL-06 最终验收负载 | 关闭 | 无 12h soak、不复用旧数据、不 sleep 凑时长；`scripts/soak_ipc.py` 记录 VmHWM/线程/FD/成功率/p50-p95-p99/大小请求分布与 `completed`；`scripts/rx_boundaries.py` 做容量/重放/50 次启停 | 见 §4：100,000 顺序 0 失败；8/16/32 并发累计 24,000 次 0 失败；**3,600.4 s 真实混合负载 225,091 次 0 失败**；边界 fixture 全部 PASS |
 | COMMON-01 仓库卫生 | 关闭 | 删除误提交的 `.attachments/` 并加入 `.gitignore` | `git ls-files` 不再包含任何附件；`verify_public_history_hygiene` 通过 |
 
 ## 3. 本轮修掉的真实缺陷（不是测试调整）
@@ -55,16 +55,16 @@
 
 <!-- bench:begin -->
 
-同一二进制 `74447f5a2263…`（= 提交内 x86_64 资产 runtime）。
+同一二进制 `9e4cc266b6cb…`（= 提交内 x86_64 资产 runtime）。
 所有数字由 `scripts/bench_summary.py` 从原始 JSON 生成；`--check` 在 CI 校验本表与 JSON 一致。
 
 | 场景 | 客户端并发 | Runtime worker（线程-1） | 线程 | 请求数 | 失败 | 时长 | 吞吐 | p50 / p95 / p99 (ms) | RSS 起点→终点 | VmHWM | 最后采样 FD | `completed` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 顺序混合（6 方法 + mutation + 128 KiB 大请求交替） | 1 | 16 | 17 | 100,000 | 0 | 1,619.5 s | 61.7/s | 13.1 / 44.1 / 56.8 | 5,420→7,576 kB | 16,132 kB | 6 | true |
-| 并发混合（8 客户端） | 8 | 16 | 17 | 8,000 | 0 | 27.0 s | 296.8/s | 18.9 / 69.0 / 95.7 | 5,420→7,356 kB | 11,932 kB | 9 | true |
-| 并发混合（16 客户端） | 16 | 32 | 33 | 8,000 | 0 | 25.4 s | 314.6/s | 34.0 / 143.2 / 200.3 | 9,644→12,672 kB | 18,840 kB | 9 | true |
-| 并发混合（32 客户端） | 32 | 64 | 65 | 8,000 | 0 | 23.9 s | 335.0/s | 53.1 / 243.0 / 351.3 | 18,096→23,436 kB | 34,772 kB | 22 | true |
-| 连续 60 分钟混合负载（8 客户端） | 8 | 16 | 17 | 221,172 | 0 | 3,600.4 s | 61.4/s | 94.9 / 397.0 / 563.8 | 5,420→9,376 kB | 40,700 kB | 13 | true |
+| 顺序混合（6 方法 + mutation + 128 KiB 大请求交替） | 1 | 16 | 17 | 100,000 | 0 | 1,577.7 s | 63.4/s | 12.7 / 43.0 / 55.4 | 5,416→7,604 kB | 16,208 kB | 5 | true |
+| 并发混合（8 客户端） | 8 | 16 | 17 | 8,000 | 0 | 27.3 s | 293.3/s | 18.5 / 70.8 / 100.7 | 5,420→7,488 kB | 12,416 kB | 11 | true |
+| 并发混合（16 客户端） | 16 | 32 | 33 | 8,000 | 0 | 25.8 s | 310.2/s | 35.4 / 143.1 / 199.9 | 9,644→12,692 kB | 18,240 kB | 15 | true |
+| 并发混合（32 客户端） | 32 | 64 | 65 | 8,000 | 0 | 23.4 s | 341.6/s | 51.5 / 238.3 / 397.1 | 18,096→23,316 kB | 35,684 kB | 15 | true |
+| 连续 60 分钟混合负载（8 客户端） | 8 | 16 | 17 | 225,091 | 0 | 3,600.4 s | 62.5/s | 92.4 / 394.0 / 551.6 | 5,420→9,208 kB | 44,228 kB | 13 | true |
 
 
 口径说明：
@@ -79,13 +79,14 @@
 
 | 场景 | 大请求数 | 大请求 p95 (ms) | 小请求 p95 (ms) | 采样点数 | 预热斜率 (kB/req) | 稳态斜率 (kB/req) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 顺序混合（6 方法 + mutation + 128 KiB 大请求交替） | 199 | 5.5 | 44.1 | 323 | 0.03 | -0.00 |
-| 并发混合（8 客户端） | 39 | 6.8 | 69.0 | 13 | -0.12 | 0.04 |
-| 并发混合（16 客户端） | 39 | 8.3 | 143.3 | 12 | 0.24 | -0.42 |
-| 并发混合（32 客户端） | 39 | 17.6 | 243.4 | 11 | 1.79 | -0.32 |
-| 连续 60 分钟混合负载（8 客户端） | 249 | 9.2 | 397.3 | 119 | 0.11 | 0.02 |
+| 顺序混合（6 方法 + mutation + 128 KiB 大请求交替） | 199 | 5.3 | 43.0 | 314 | 0.02 | -0.00 |
+| 并发混合（8 客户端） | 39 | 6.5 | 70.8 | 13 | -0.29 | 0.52 |
+| 并发混合（16 客户端） | 39 | 7.7 | 143.1 | 12 | -0.18 | -0.30 |
+| 并发混合（32 客户端） | 39 | 15.6 | 238.3 | 11 | 0.17 | -1.21 |
+| 连续 60 分钟混合负载（8 客户端） | 253 | 8.8 | 394.2 | 119 | 0.05 | 0.14 |
 
 <!-- bench:end -->
+
 
 
 > 上表由 `scripts/bench_summary.py` 生成，本文件不手写性能数字；`--check` 在 Source Gates 校验。
@@ -122,7 +123,7 @@ python3 scripts/verify_package_sums.py                      # 干净检出通过
 python3 scripts/verify_xray_integration.py                  # native/bundle/source 无漂移
 ```
 
-## 6. CI 实跑（受验证提交 `f4b7f4a`）
+## 6. CI 实跑（受验证代码提交 `d8bdf67`；最终 HEAD 的检查见 PR 检查页）
 
 | 工作流 | 结果 | 链接 |
 | --- | --- | --- |
@@ -146,7 +147,32 @@ Zig Native 明细：
 * `systemd PID1 smoke (debian-12/ubuntu-24.04)`：native runtime 作为 systemd 单元启动、
   出 socket、正常停止。
 
-## 7. 未完成 / 限制（如实记录）
+## 7. 收尾轮追加项（不重复已完成矩阵）
+
+本轮只做四项收尾与合并前检查，未重跑已通过的 Source Gates / PID1 全矩阵 / QEMU 矩阵：
+
+1. **负载表自动化**：新增 `scripts/bench_summary.py`，从 `docs/bench/rx-final-2026-12-15/`
+   的原始 JSON 生成全部性能表并交叉校验（`rss_growth = end-start`、`fds_end`/`threads_end`
+   必须等于最后一次采样、`VmHWM` 等于采样峰值、时长与最后采样间隔一致、同一二进制、
+   `completed:true`、0 失败）。`--check` 已加入 Source Gates，报告里不再手写任何性能数字。
+   表格显式区分客户端并发、Runtime worker（线程-1）、线程、RSS 起终点、VmHWM 与最后采样 FD，
+   并标注生产默认 `--max-concurrency 32` 与本轮压测参数（`max(16, 并发×2)`）不同。
+2. **Audit 容量边界**（新发现的真实缺陷，见 §3 第 5 条）：`zig build test` 的
+   `audit capacity` 用例用 1 KiB 段 / 8 KiB 总量的隔离 fixture 覆盖未满正常写入、多段滚动、
+   触顶拒绝、无 intent/无增长字节/无半行、链完整、重开后同 head 且继续拒绝；业务侧
+   state/WAL/ledger 不提交由 `tests/test_operation_atomicity.py::test_audit_capacity_fail_closed`
+   覆盖。结果由 `rx_boundaries.py --zig-tests` 记入 `boundaries.json`。
+3. **soak 退出条件**：只有「运行活着 + 预算达标 + 采样足够 + 无失败 + 无测试线程异常」才
+   退出 0；Runtime 提前退出即使 `failures=0` 也拒绝，时长用单调时钟。`tests/test_soak_gate.py`
+   含纯门禁 7 例与 2 个真实进程用例（含 stub runtime 提前退出）。已完成的 100k / 24k 并发 /
+   三项负载结果保留；本轮因 audit 滚动修复改动了 runtime 源码，已在新二进制上重测
+   100k / 24k 并发 / 60 分钟（不复用旧数据），未重启 12h soak（该门禁已废止）。
+4. **冻结产物验收**：CI 新增 `Frozen bundle install (debian12 PID1)`，只使用仓库已提交的
+   canonical tar.gz（不重建、不替换载荷、不挂外部载荷），先断言两份拷贝一致且 SHA-256 等于
+   `CANONICAL_MANIFEST.bundleSha256`，再在真实 systemd PID1 下经正式 bootstrap 安装并跑完整
+   验收链。结果：**87 PASS / 0 FAIL**，PID1 = systemd，bundle `6efa596f344f`。
+
+## 8. 未完成 / 限制（如实记录）
 
 * QEMU 证据是 **aarch64/armv7 用户态 + DESTDIR 安装**，不是真实 ARM 内核的完整 systemd 生命周期，
   也不是 OpenWrt procd；不据此宣称 ARM 生产就绪。
@@ -156,7 +182,7 @@ Zig Native 明细：
 * `replay-protection-seconds` 只解析/记录、不构成时间窗拒绝（见 §4），与 Python 参考实现一致。
 * 生产 Apply 仍是完整 Python 执行器；研究用 native `apply` 不进入生产包，也不作为执行入口。
 
-## 8. 发布隔离
+## 9. 发布隔离
 
 未合并 `main`、未直接 push `main`、未 force push、未 auto-merge、未打 Tag、未发布 Release/资产、
 未触发下游同步或生产部署。分支与 PR 仅供评审，停在 ready-to-merge。
