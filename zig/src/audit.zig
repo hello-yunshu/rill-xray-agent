@@ -551,7 +551,7 @@ pub const AuditLog = struct {
             const last = self.segments.items[self.segments.items.len - 1];
             if (last.bytes + line_len > self.segment_bytes) {
                 const next_num = last.number + 1;
-                target_name = try std.fmt.allocPrint(self.alloc, "events-{d:0>6}.jsonl", .{next_num});
+                target_name = try std.fmt.allocPrint(self.alloc, "events-{d:0>6}.jsonl", .{@as(u32, @intCast(next_num))});
                 target_bytes = 0;
             } else {
                 target_name = last.name;
@@ -871,4 +871,106 @@ test "a corrupt segment makes duplicate probing an error, never 'absent'" {
     const seg_path = try std.fmt.allocPrint(a, "{s}/events-000001.jsonl", .{root});
     try fs.writeAtomic(seg_path, "not json\n", 0o600);
     try std.testing.expectError(error.ChainInvalid, log.containsHash(&GENESIS));
+}
+
+
+/// RX-FINAL-06 audit capacity boundary. Small isolated fixture on the production
+/// API (`initSized`): proves the normal path below the cap, the refusal at the
+/// cap, that a refused append never becomes a partial or silently-successful
+/// commit, that the chain still verifies across segment rollover, and that a
+/// restart recovers the exact same head. It also guards the rollover naming
+/// contract: every segment name must stay digits-only so the chain scanner can
+/// see it. Business-state consistency for the same refusal is covered by
+/// `tests/test_operation_atomicity.py::test_audit_capacity_fail_closed`
+/// (state/WAL/ledger must not commit when the audit append fails).
+fn auditDirBytes(alloc: Allocator, root: []const u8) !u64 {
+    var total: u64 = 0;
+    var n: u32 = 1;
+    while (n <= 256) : (n += 1) {
+        const path = try std.fmt.allocPrint(alloc, "{s}/events-{d:0>6}.jsonl", .{ root, n });
+        if (try fs.statTry(path)) |st| total += st.size;
+    }
+    inline for (.{ HEAD_NAME, INTENT_NAME }) |name| {
+        const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, name });
+        if (try fs.statTry(path)) |st| total += st.size;
+    }
+    return total;
+}
+
+test "audit capacity: boundary refuses cleanly and the chain survives a restart" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-capacity") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+
+    // 8 KiB total, 1 KiB per segment: several real events fit, the cap is
+    // reachable quickly, and the rollover path is exercised repeatedly.
+    var log = try AuditLog.initSized(a, root, 1024, 8192);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "v");
+
+    // 1) Normal writes below the cap succeed, including segment rollover.
+    var committed: i64 = 0;
+    while (true) {
+        _ = log.append("test.event", "system", "runtime", details, 100) catch |err| {
+            try std.testing.expectEqual(Error.CapacityExhausted, err);
+            break;
+        };
+        committed += 1;
+        try std.testing.expect(committed < 1000);
+        const head_now = try log.verify();
+        try std.testing.expectEqual(committed, head_now.sequence);
+    }
+    try std.testing.expect(committed > 0);
+
+    // Every segment name is still digits-only and reachable by the scanner.
+    const names = try fs.listNames(a, root);
+    var segments: u32 = 0;
+    for (names) |name| {
+        if (!util.startsWith(name, "events-")) continue;
+        segments += 1;
+        try std.testing.expectEqual(@as(usize, 19), name.len);
+        for (name["events-".len .. name.len - ".jsonl".len]) |c| {
+            try std.testing.expect(c >= '0' and c <= '9');
+        }
+    }
+    // Rollover really happened, i.e. the multi-segment path is covered.
+    try std.testing.expect(segments >= 2);
+
+    // 2) The refusal is a clean refusal: no pending intent, no extra byte on
+    //    disk, every segment still ends with a newline (no torn tail).
+    const head_before = try log.verify();
+    const bytes_before = try auditDirBytes(a, root);
+    const intent_path = try std.fmt.allocPrint(a, "{s}/{s}", .{ root, INTENT_NAME });
+    try std.testing.expect(!fs.exists(intent_path));
+    try std.testing.expectError(Error.CapacityExhausted, log.append("test.event", "system", "runtime", details, 101));
+    try std.testing.expectError(Error.CapacityExhausted, log.append("test.event", "system", "runtime", details, 102));
+    try std.testing.expectEqual(bytes_before, try auditDirBytes(a, root));
+    try std.testing.expect(!fs.exists(intent_path));
+    var n: u32 = 1;
+    while (n <= 256) : (n += 1) {
+        const path = try std.fmt.allocPrint(a, "{s}/events-{d:0>6}.jsonl", .{ root, n });
+        if (!fs.exists(path)) continue;
+        const f = try fs.openReadNoFollow(path);
+        const raw = try f.readToEndAlloc(a, 1 << 20);
+        f.close();
+        try std.testing.expect(raw.len > 0);
+        try std.testing.expectEqual(@as(u8, '\n'), raw[raw.len - 1]);
+    }
+
+    // 3) The chain is still complete and matches the last committed event.
+    const head_after = try log.verify();
+    try std.testing.expectEqual(head_before.sequence, head_after.sequence);
+    try std.testing.expectEqualStrings(&head_before.hash, &head_after.hash);
+
+    // 4) A restart (fresh instance on the same directory) recovers the same
+    //    head, re-verifies the whole chain and keeps refusing new events.
+    const reopened = try AuditLog.initSized(a, root, 1024, 8192);
+    const head_reopened = try reopened.verify();
+    try std.testing.expectEqual(head_after.sequence, head_reopened.sequence);
+    try std.testing.expectEqualStrings(&head_after.hash, &head_reopened.hash);
+    try std.testing.expectError(Error.CapacityExhausted, reopened.append("test.event", "system", "runtime", details, 103));
+    try std.testing.expectEqual(bytes_before, try auditDirBytes(a, root));
 }

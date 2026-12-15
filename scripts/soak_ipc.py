@@ -29,6 +29,41 @@ from pathlib import Path
 FIXED_NOW = 1700000000
 
 
+def evaluate_completion(stats: dict) -> tuple[bool, list[str]]:
+    """Decide whether a run may be reported as a completed acceptance pass.
+
+    Pure function so the gate itself is unit-testable: a run that exited early,
+    fell short of its request/duration budget, lost its samples, raised inside a
+    test thread or saw any unexpected failure can never pass, even when
+    ``failures`` is zero.
+    """
+    reasons: list[str] = []
+    if stats.get('failures'):
+        reasons.append(f"unexpected failures: {stats['failures']}")
+    if stats.get('thread_errors'):
+        reasons.append(f"test thread errors: {stats['thread_errors']}")
+    if not stats.get('daemon_alive_at_end'):
+        reasons.append('runtime exited before the run finished')
+    requested_duration = stats.get('requested_duration_seconds') or 0
+    if requested_duration:
+        if stats.get('duration_seconds', 0) < requested_duration:
+            reasons.append(
+                f"duration shortfall: {stats.get('duration_seconds')} < {requested_duration}s")
+        expected_samples = int(requested_duration / max(stats.get('sample_interval_seconds') or 1, 1)) + 1
+        minimum_samples = max(2, int(expected_samples * 0.9))
+        if stats.get('samples', 0) < minimum_samples:
+            reasons.append(
+                f"missing samples: {stats.get('samples')} < {minimum_samples}")
+    else:
+        requested = stats.get('requested_requests') or 0
+        if requested and stats.get('attempted_requests', 0) < requested:
+            reasons.append(
+                f"request shortfall: {stats.get('attempted_requests')} < {requested}")
+        if stats.get('samples', 0) < 2:
+            reasons.append(f"missing samples: {stats.get('samples')} < 2")
+    return (not reasons, reasons)
+
+
 def proc_stat(pid: int) -> tuple[int, int, int, int]:
     """(VmRSS kB, VmHWM kB, Threads, open fds) for the daemon, or -1s."""
     rss = hwm = threads = -1
@@ -156,15 +191,17 @@ def main() -> int:
         '--apply-spool-dir', str(base / 'spool'),
     ], env=env, stdout=log, stderr=subprocess.STDOUT)
     try:
-        deadline = time.time() + 15
-        while time.time() < deadline and not sock_path.exists():
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not sock_path.exists():
             if proc.poll() is not None:
                 log.flush()
                 print((base / 'daemon.log').read_text(), file=sys.stderr)
                 return 1
             time.sleep(0.02)
         rss_start = rss_kb(proc.pid)
-        t0 = time.time()
+        # Monotonic clock: wall-clock jumps (NTP, suspend) must never make a
+        # short run look like it reached its deadline.
+        t0 = time.monotonic()
         failures = 0
         per_method = {}
         samples = []
@@ -178,7 +215,8 @@ def main() -> int:
             mix = [m for m in METHODS if m[0] in wanted]
         lock = threading.Lock()
         progress = {'done': 0}
-        deadline = time.time() + args.duration_seconds if args.duration_seconds else None
+        thread_errors: list[str] = []
+        deadline = time.monotonic() + args.duration_seconds if args.duration_seconds else None
         step = max(args.requests // 10, 1)
 
         def one(i: int) -> None:
@@ -259,17 +297,21 @@ def main() -> int:
 
         def worker(w: int) -> None:
             i = w
-            while True:
-                if proc.poll() is not None:
-                    return
-                if deadline is None and i >= args.requests:
-                    return
-                if deadline is not None and time.time() >= deadline:
-                    return
-                one(i)
+            try:
+                while True:
+                    if proc.poll() is not None:
+                        return
+                    if deadline is None and i >= args.requests:
+                        return
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return
+                    one(i)
+                    with lock:
+                        progress['done'] += 1
+                    i += workers
+            except BaseException as exc:  # never let a dead thread look complete
                 with lock:
-                    progress['done'] += 1
-                i += workers
+                    thread_errors.append(f'{type(exc).__name__}: {exc}')
 
         workers = max(args.concurrency, 1)
         threads = [
@@ -279,20 +321,20 @@ def main() -> int:
         for t in threads:
             t.start()
         next_sample = step
-        next_sample_at = time.time() + (args.sample_interval or 0)
+        next_sample_at = time.monotonic() + (args.sample_interval or 0)
         while any(t.is_alive() for t in threads):
             time.sleep(0.02)
             with lock:
                 processed = progress['done']
             if args.sample_interval:
-                if time.time() >= next_sample_at:
+                if time.monotonic() >= next_sample_at:
                     rss, hwm, nthreads, fds = proc_stat(proc.pid)
-                    samples.append((processed, rss, hwm, nthreads, fds, round(time.time() - t0, 1)))
-                    next_sample_at = time.time() + args.sample_interval
+                    samples.append((processed, rss, hwm, nthreads, fds, round(time.monotonic() - t0, 1)))
+                    next_sample_at = time.monotonic() + args.sample_interval
             else:
                 while processed >= next_sample and next_sample <= args.requests:
                     rss, hwm, nthreads, fds = proc_stat(proc.pid)
-                    samples.append((next_sample, rss, hwm, nthreads, fds, round(time.time() - t0, 1)))
+                    samples.append((next_sample, rss, hwm, nthreads, fds, round(time.monotonic() - t0, 1)))
                     next_sample += step
             if proc.poll() is not None:
                 break
@@ -303,7 +345,7 @@ def main() -> int:
             tail = (base / 'daemon.log').read_text(errors='replace')[-3000:]
             print(f'daemon exited during the soak (rc={proc.returncode})', file=sys.stderr)
             print(tail, file=sys.stderr)
-        elapsed = time.time() - t0
+        elapsed = time.monotonic() - t0
         rss_end = rss_kb(proc.pid)
         log.flush()
         log.close()
@@ -317,8 +359,6 @@ def main() -> int:
         daemon_alive = proc.poll() is None
         ordered = sorted(latencies)
         hwm = max((sample[2] for sample in samples), default=-1)
-        reached_deadline = (not args.duration_seconds or elapsed >= args.duration_seconds - 5)
-        enough_requests = (not args.requests or processed_total >= args.requests) or bool(args.duration_seconds)
         summary = {
             'label': args.label,
             'requests': processed_total - failures,
@@ -332,8 +372,7 @@ def main() -> int:
             # the daemon still alive, zero unexpected failures and real samples
             # may be reported as complete.
             'requested_duration_seconds': args.duration_seconds,
-            'completed': bool(daemon_alive and failures == 0 and reached_deadline
-                              and enough_requests and len(samples) >= 2),
+            'completed': False,  # decided below by evaluate_completion()
             'daemon_alive_at_end': daemon_alive,
             'started_at_epoch_seconds': int(time.time() - elapsed),
             'finished_at_epoch_seconds': int(time.time()),
@@ -361,11 +400,33 @@ def main() -> int:
             'first_error_messages': first_error,
             'sample_interval_seconds': args.sample_interval,
             'samples': samples,
+            'sample_count': len(samples),
+            'requested_requests': args.requests,
+            'daemon_args': proc.args if isinstance(proc.args, list) else [],
+            'thread_errors': thread_errors,
         }
+        completed, reasons = evaluate_completion({
+            'failures': failures,
+            'thread_errors': thread_errors,
+            'daemon_alive_at_end': daemon_alive,
+            'requested_duration_seconds': args.duration_seconds,
+            'duration_seconds': round(elapsed, 2),
+            'sample_interval_seconds': args.sample_interval,
+            'samples': len(samples),
+            'requested_requests': args.requests,
+            'attempted_requests': processed_total,
+        })
+        summary['completed'] = completed
+        summary['completion_failures'] = reasons
         if args.report_json:
             Path(args.report_json).write_text(json.dumps(summary, sort_keys=True, indent=2) + '\n')
         print(json.dumps(summary, sort_keys=True))
-        return 0 if failures == 0 else 2
+        if reasons:
+            print('soak not accepted: ' + '; '.join(reasons), file=sys.stderr)
+        # Exit code 0 is reserved for a fully accepted run: zero failures is not
+        # enough when the runtime died, the budget was missed or samples are
+        # missing.
+        return 0 if completed else 3
     finally:
         proc.terminate()
         try:

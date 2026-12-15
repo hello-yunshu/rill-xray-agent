@@ -30,6 +30,7 @@ import tempfile
 import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 FIXED_NOW = 1700000000
 
 
@@ -297,6 +298,8 @@ def main() -> int:
     parser.add_argument('--report-json', default='')
     parser.add_argument('--restart-cycles', type=int, default=50)
     parser.add_argument('--only', default='')
+    parser.add_argument('--zig-tests', action='store_true',
+                        help='also run the isolated audit-capacity Zig suite and record it')
     args = parser.parse_args()
     binary = Path(args.binary).resolve()
     if not binary.is_file():
@@ -336,6 +339,18 @@ def main() -> int:
         'failed_scenarios': failed,
         'scenarios': results,
     }
+    if args.zig_tests:
+        # The audit-capacity boundary is a small isolated fixture on the
+        # production API (multi-segment rollover, refusal at the cap, restart
+        # recovery), so the boundary report records the Zig suite outcome rather
+        # than re-implementing that fixture here.
+        zig = os.environ.get('ZIG', 'zig')
+        proc = subprocess.run([zig, 'build', 'test', '--summary', 'all'], cwd=ROOT / 'zig',
+                              capture_output=True, text=True)
+        tail = (proc.stdout + proc.stderr).strip().splitlines()[-3:]
+        report['zig_tests'] = {'ok': proc.returncode == 0, 'detail': ' | '.join(tail)}
+        if proc.returncode != 0:
+            report['completed'] = False
     if args.report_json:
         Path(args.report_json).write_text(json.dumps(report, sort_keys=True, indent=2) + '\n')
     print(json.dumps({'completed': report['completed'], 'failed': failed}))

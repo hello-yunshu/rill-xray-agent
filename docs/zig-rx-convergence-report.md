@@ -43,33 +43,54 @@
 4. **IPC 服务端 fd 双关闭竞态**：`handleConn` 与 worker 都 `close(fd)`，连接 churn 下会误关
    复用了同一 fd 号的新连接，表现为零星客户端 reset/EOF。改为服务端唯一持有并关闭描述符。
    实测：修复前 6,000 次混合负载 4～9 次传输失败，修复后 8,000 次 0 失败，100k/221k 均 0 失败。
-5. **RillML 锁失败静默降级**：`acquireShared(...) catch null` 会在无法加锁时当作“没有锁”继续读取，
+5. **Audit 分段滚动命名错误（本轮边界测试新发现）**：滚动到下一段时用有符号数
+   `{d:0>6}` 格式化，生成 `events-0000+2.jsonl`；`parseSegmentNumber` 只接受纯数字，于是新段对
+   扫描器不可见，链校验立刻 `ChainInvalid`，后续事件还会在偏移 0 覆盖同一文件。生产默认段大小
+   是 1 MiB，即**审计超过 1 MiB 后开始静默丢事件并报链损坏**。已改为无符号格式化，并由
+   `audit capacity` 用例（1 KiB 段、多段滚动、重启恢复）回归守住。
+6. **RillML 锁失败静默降级**：`acquireShared(...) catch null` 会在无法加锁时当作“没有锁”继续读取，
    现已 fail-closed 并给出稳定 reason。
 
 ## 4. 验收负载与资源证据
 
-二进制：`74447f5a…87cb4`（= 提交内 `assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime`）。
-报告文件在 `docs/bench/rx-final-2026-12-15/`。
+<!-- bench:begin -->
 
-| 场景 | 尝试次数 | 失败 | 时长 | 吞吐 | p50 / p95 / p99 (ms) | RSS 起→终 | VmHWM | 线程 | FD | `completed` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 顺序混合（6 方法 + 每 500 次 mutation + 每 500 次 128 KiB 大请求） | 100,000 | 0 | 1,619.5 s | 61.7/s | 13.1 / 44.1 / 56.8 | 5,420→7,576 kB | 16,132 kB | 17 | 6 | true |
-| 8 并发混合 | 8,000 | 0 | 27.0 s | 296/s | 18.9 / 69.0 / 95.7 | 7,356→11,932 kB | 11,932 kB | 17 | 6 | true |
-| 16 并发混合 | 8,000 | 0 | 25.4 s | 315/s | 34.0 / 143.2 / 200.3 | 12,672→18,840 kB | 18,840 kB | 17 | 6 | true |
-| 32 并发混合 | 8,000 | 0 | 23.9 s | 335/s | 53.1 / 243.0 / 351.3 | 23,436→34,772 kB | 34,772 kB | 17 | 7 | true |
-| **连续 60 分钟真实混合负载（8 并发，30 s 采样）** | 221,172 | 0 | **3,600.4 s** | 61.4/s | 94.9 / 397.0 / 563.8 | 5,420→9,376 kB | 40,700 kB | 17 | 13 | **true** |
+同一二进制 `74447f5a2263…`（= 提交内 x86_64 资产 runtime）。
+所有数字由 `scripts/bench_summary.py` 从原始 JSON 生成；`--check` 在 CI 校验本表与 JSON 一致。
 
-补充：
-* 60 分钟运行 `requested_duration_seconds=3600`，`daemon_alive_at_end=true`，119 个采样点，
-  稳态 RSS 斜率 **0.02 kB/req**（预热 0.11 kB/req），说明高水位有界而非持续增长。
-* 大小请求交替：60 分钟里 249 个 128 KiB 请求，大请求 p95 9.2 ms，小请求 p95 397.3 ms；
-  p95 随运行时长上升来自 `health` 每次全量审计链校验（O(事件数)），属已知设计而非泄漏。
-* Arena 回收：同一进程跑完 22 万次请求后 RSS 只比起点高 3.9 MB，ArenaPool 上限 8、
-  `reset(.retain_capacity)` 复用生效。
-* 业务正确性：所有请求都断言信封 `ok=true`（含 register→rootResult→feedback→inspect 闭环），
-  `error_codes` 为空。
+| 场景 | 客户端并发 | Runtime worker（线程-1） | 线程 | 请求数 | 失败 | 时长 | 吞吐 | p50 / p95 / p99 (ms) | RSS 起点→终点 | VmHWM | 最后采样 FD | `completed` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 顺序混合（6 方法 + mutation + 128 KiB 大请求交替） | 1 | 16 | 17 | 100,000 | 0 | 1,619.5 s | 61.7/s | 13.1 / 44.1 / 56.8 | 5,420→7,576 kB | 16,132 kB | 6 | true |
+| 并发混合（8 客户端） | 8 | 16 | 17 | 8,000 | 0 | 27.0 s | 296.8/s | 18.9 / 69.0 / 95.7 | 5,420→7,356 kB | 11,932 kB | 9 | true |
+| 并发混合（16 客户端） | 16 | 32 | 33 | 8,000 | 0 | 25.4 s | 314.6/s | 34.0 / 143.2 / 200.3 | 9,644→12,672 kB | 18,840 kB | 9 | true |
+| 并发混合（32 客户端） | 32 | 64 | 65 | 8,000 | 0 | 23.9 s | 335.0/s | 53.1 / 243.0 / 351.3 | 18,096→23,436 kB | 34,772 kB | 22 | true |
+| 连续 60 分钟混合负载（8 客户端） | 8 | 16 | 17 | 221,172 | 0 | 3,600.4 s | 61.4/s | 94.9 / 397.0 / 563.8 | 5,420→9,376 kB | 40,700 kB | 13 | true |
 
-隔离边界 fixture（`scripts/rx_boundaries.py`，同一二进制）：
+
+口径说明：
+* **客户端并发** = 压测进程的并发连接数（JSON `concurrency`）。
+* **Runtime worker** = `/proc/<pid>/status` 的 `Threads` 采样减 1（主线程）；
+  本轮压测按 `max(16, 并发×2)` 启动 daemon，所以 32 客户端场景是 64 个 worker、65 线程。
+* **生产默认** 是 `--max-concurrency 32`（unit 未显式指定时），与本轮压测参数不同，不能混用。
+* **线程 / FD / RSS** 都是最后一次 `/proc` 采样值，`VmHWM` 是全程峰值内存。
+* 8/16/32 并发三场合计 24,000 次请求（≥20,000 门槛）。
+
+大小请求交替与 RSS 斜率（同样来自原始 JSON）：
+
+| 场景 | 大请求数 | 大请求 p95 (ms) | 小请求 p95 (ms) | 采样点数 | 预热斜率 (kB/req) | 稳态斜率 (kB/req) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 顺序混合（6 方法 + mutation + 128 KiB 大请求交替） | 199 | 5.5 | 44.1 | 323 | 0.03 | -0.00 |
+| 并发混合（8 客户端） | 39 | 6.8 | 69.0 | 13 | -0.12 | 0.04 |
+| 并发混合（16 客户端） | 39 | 8.3 | 143.3 | 12 | 0.24 | -0.42 |
+| 并发混合（32 客户端） | 39 | 17.6 | 243.4 | 11 | 1.79 | -0.32 |
+| 连续 60 分钟混合负载（8 客户端） | 249 | 9.2 | 397.3 | 119 | 0.11 | 0.02 |
+
+<!-- bench:end -->
+
+
+> 上表由 `scripts/bench_summary.py` 生成，本文件不手写性能数字；`--check` 在 Source Gates 校验。
+
+隔离边界 fixture（`scripts/rx_boundaries.py`，同一二进制；审计容量一项来自 `--zig-tests` 记录的 `zig build test` 结果）：
 
 | 场景 | 结果 |
 | --- | --- |
@@ -77,7 +98,8 @@
 | Ledger 字节上限（`--ledger-max-bytes 400`） | 342 B 触顶后拒绝写入 |
 | Pending 准入（`--max-pending 2`） | 第 3 个身份被拒（`pendingCapacityExhausted`）；在册身份幂等重试成功；完成后可再准入 |
 | Replay | 同身份重放=`idempotent`；同 decisionId 换身份=`contractViolation`；已关闭决策重放同样幂等、换身份同样拒绝 |
-| 50 次启停（45 正常 + 5 挂起连接） | 45 次正常退出码 0；挂起连接 5 次按 drain 超时**受控退出 74**（有界、无孤儿、下次启动自动清理陈旧 socket），最终状态可恢复并服务 health/snapshot |
+| 50 次启停（45 正常 + 5 挂起连接） | 45 次正常退出码 0；挂起连接循环里 3 次按 drain 超时**受控退出 74**、2 次在超时前完成退出 0，无孤儿、下次启动自动清理陈旧 socket，最终状态可恢复并服务 health/snapshot |
+| Audit 容量（`zig build test` 的 `audit capacity` 用例，1 KiB 段 / 8 KiB 总量） | 未满时正常写入且每次 `verify()` 序列号递增；触顶返回 `CapacityExhausted` 且**不写 intent、不增长字节、不留半行**；多次重试仍拒绝；链完整且与 head 一致；重开后同一 head、整链可验证、继续拒绝新事件 |
 
 `replay-protection-seconds` 说明（如实记录）：该参数在 Python 与 Zig 两个实现里都被解析、
 校验并记录，但**不作为时间窗拒绝条件**；实际的 replay protection 由 pending/closed-ledger
@@ -88,7 +110,9 @@
 ```bash
 cd zig && zig build test --summary all                     # 27/27 通过
 python3 -m pytest tests/test_native_payload_manifest.py -q # 32 passed, 8 subtests
-python3 scripts/rx_boundaries.py --binary <asset runtime> --restart-cycles 50   # 5/5 场景通过
+python3 scripts/rx_boundaries.py --binary <asset runtime> --restart-cycles 50 --zig-tests  # 5/5 + 审计容量
+python3 scripts/bench_summary.py --check                    # 性能表与原始 JSON 一致
+python3 -m pytest tests/test_soak_gate.py -q                # 9 passed（含提前退出负向用例）
 python3 scripts/soak_ipc.py --requests 100000 --mutate-every 500 --big-every 500 # 0 失败
 python3 scripts/soak_ipc.py --requests 8000 --concurrency {8,16,32} --mutate-every 200 --big-every 200
 python3 scripts/soak_ipc.py --duration-seconds 3600 --concurrency 8 \
@@ -115,6 +139,10 @@ Zig Native 明细：
 * `qemu install+ipc (aarch64)` / `(armv7)`：从**同一候选 bundle**经正式 bootstrap 装到 DESTDIR，
   断言实现记录（target/buildCommit/sourceSha256）与 drop-in 生产参数，再以 arm 二进制跑业务 IPC
   闭环（`ipc-closed-loop-ok`）。
+* `Frozen bundle install (debian12 PID1)`：**只用仓库已提交的 canonical tar.gz**（不重建、不替换
+  载荷、不挂外部载荷），先断言两份拷贝一致且 SHA-256 等于 `CANONICAL_MANIFEST.bundleSha256`，
+  再在真实 systemd PID1 里经正式 bootstrap 安装，并跑与主套件相同的验收链（默认 Zig、运行中
+  二进制摘要与安装记录一致、生产参数、业务 IPC 闭环、完整 Python Apply、显式 Python 回退）。
 * `systemd PID1 smoke (debian-12/ubuntu-24.04)`：native runtime 作为 systemd 单元启动、
   出 socket、正常停止。
 

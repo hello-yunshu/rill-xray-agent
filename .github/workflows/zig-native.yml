@@ -145,6 +145,59 @@ jobs:
             -e EXPECT_COMMIT="$GITHUB_SHA" \
             zigpid1 bash /repo/qualification/zig-install.sh
 
+  frozen-bundle:
+    # Item 4: install the COMMITTED canonical tar.gz (no rebuild, no payload
+    # replacement, no external payload mount) under a real systemd PID1 and run
+    # the same acceptance chain against that exact artifact.
+    name: Frozen bundle install (debian12 PID1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify the committed bundle is the canonical artifact
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          manifest = json.loads(
+              Path('integrations/xray_bash_onekey/CANONICAL_MANIFEST.json').read_text())
+          want = manifest['bundleSha256']
+          copies = [
+              Path('integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz'),
+              Path('integrations/xray_bash_onekey/repository_files/assets/rill-xray-agent-xray-bundle.tar.gz'),
+          ]
+          blobs = [p.read_bytes() for p in copies]
+          assert blobs[0] == blobs[1], 'the two committed bundle copies differ'
+          got = hashlib.sha256(blobs[0]).hexdigest()
+          assert got == want, (got, want)
+          Path('/tmp/frozen.sha').write_text(got + '\n')
+          print('frozen bundle', got)
+          PY
+      - name: Build systemd PID1 image
+        run: docker build -t rill-zig-pid1-frozen --build-arg BASE=debian:12 ci/pid1
+      - name: Install the frozen bundle and run the acceptance suite
+        run: |
+          set -euo pipefail
+          docker run -d --name zigfrozen --privileged \
+            --mount "type=bind,src=$PWD,dst=/repo,ro" \
+            rill-zig-pid1-frozen /sbin/init
+          trap 'docker rm -f zigfrozen >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if docker exec zigfrozen bash -lc 'test -S /run/systemd/private' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "==> PID1: $(docker exec zigfrozen bash -c 'ps -p 1 -o comm=')"
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$(cat /tmp/frozen.sha)" \
+            -e FROZEN=1 \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
+            zigfrozen bash /repo/qualification/zig-install.sh
+
   qemu:
     # RX-FINAL-01/07: prove the cross-arch payload inside the SAME canonical
     # bundle is really installed through the bootstrap and serves business IPC,

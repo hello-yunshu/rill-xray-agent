@@ -64,6 +64,7 @@ BUNDLE_SHA=${BUNDLE_SHA:-}
 BOOTSTRAP=${BOOTSTRAP:-/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh}
 IPC_CLIENT=${IPC_CLIENT:-/repo/qualification/zig-ipc-client.py}
 EXPECT_COMMIT=${EXPECT_COMMIT:-}
+FROZEN=${FROZEN:-0}
 SERVICE=rill-xray-agent-runtime.service
 CFG=/etc/rill-xray-agent/config.json
 RECORD=/etc/rill-xray-agent/implementation.json
@@ -275,6 +276,19 @@ if [[ ! -f "$BUNDLE" || ! "$BUNDLE_SHA" =~ ^[0-9a-f]{64}$ ]]; then
     exit 2
 fi
 check "PID1 is systemd" bash -c '[[ "$(ps -p 1 -o comm=)" == "systemd" ]]'
+frozen_bundle_sha() {
+    [[ "$(sha256sum "$BUNDLE" | awk '{print $1}')" == "$BUNDLE_SHA" ]]
+}
+frozen_copies_identical() {
+    [[ -n "${SRC:-}" ]] || return 1
+    cmp -s "$BUNDLE" "$SRC/../repository_files/assets/rill-xray-agent-xray-bundle.tar.gz"
+}
+if [[ "$FROZEN" == 1 ]]; then
+    # Item 4: the artifact under test must be the one committed to the repo,
+    # byte for byte (no rebuild, no replaced payload).
+    check "frozen bundle sha256 matches its pinned digest" frozen_bundle_sha
+    check "frozen bundle is byte-identical to the committed copy" frozen_copies_identical
+fi
 check "bundle carries the native payload for this architecture" bash -c '
     python3 - "$1" "$2" <<'"'"'PY'"'"'
 import sys, tarfile
