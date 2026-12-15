@@ -9,8 +9,8 @@
   "files": [
     {
       "name": "rill-xray-agent-agent",
-      "bytes": 4676280,
-      "sha256": "0d9bd004d10c1f922085d090bbe8d4a629ed0335d835323160b19d77099e9366"
+      "bytes": 4695032,
+      "sha256": "9e4549e6a5fc392fbb4292f95ae65c1d2b85d7671b19240e4d6c5d047ca9827a"
     },
     {
       "name": "rill-xray-agent-apply",
@@ -20,7 +20,7 @@
     {
       "name": "rill-xray-agent-auto-evaluate",
       "bytes": 4462288,
-      "sha256": "7a5b77d64d6c7d95d8117735b6a2efb02b8c49ce7de1036cc30cfe9a918f087c"
+      "sha256": "86a241d676a4abe46218762d0bf684168cd73388660749898f20b9432b085cc3"
     },
     {
       "name": "rill-xray-agent-root-policy",
@@ -29,8 +29,8 @@
     },
     {
       "name": "rill-xray-agent-runtime",
-      "bytes": 7175912,
-      "sha256": "db430865e40c40c3b7facd80409d3c5e4a3c705853410e7629225274da8fba72"
+      "bytes": 7181640,
+      "sha256": "1da6072df4ef87e636d4ad62e9bd38db7d90344d505f7ca47db95ddd056a7af6"
     }
   ]
 }

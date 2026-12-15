@@ -169,13 +169,26 @@ pub const Handler = *const fn (ctx: *anyopaque, fd: std.posix.socket_t, creds: C
 /// enforced by readFrameDeadline/writeFrameDeadline. Returns false when the
 /// kernel rejected the options (the connection must then not be served).
 fn applySocketTimeouts(fd: std.posix.socket_t) bool {
-    const tv = std.posix.timeval{
-        .sec = SOCKET_TIMEOUT_SECONDS,
-        .usec = 0,
-    };
-    const rc_rcv = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, std.mem.asBytes(&tv), @sizeOf(@TypeOf(tv)));
-    const rc_snd = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.SNDTIMEO, std.mem.asBytes(&tv), @sizeOf(@TypeOf(tv)));
-    return linux.errno(rc_rcv) == .SUCCESS and linux.errno(rc_snd) == .SUCCESS;
+    // The kernel ABI is `struct timeval { long tv_sec; long tv_usec; }`: 32-bit
+    // on armv7 and 64-bit elsewhere. std.posix.timeval is not guaranteed to use
+    // the 32-bit layout there, and a wrong size makes setsockopt fail with
+    // EINVAL on every connection.
+    const Timeval = if (@sizeOf(usize) == 8)
+        extern struct { sec: i64, usec: i64 }
+    else
+        extern struct { sec: i32, usec: i32 };
+    const tv = Timeval{ .sec = @intCast(SOCKET_TIMEOUT_SECONDS), .usec = 0 };
+    const rc_rcv = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.RCVTIMEO, std.mem.asBytes(&tv), @sizeOf(Timeval));
+    const rc_snd = linux.setsockopt(fd, linux.SOL.SOCKET, linux.SO.SNDTIMEO, std.mem.asBytes(&tv), @sizeOf(Timeval));
+    if (linux.errno(rc_rcv) != .SUCCESS or linux.errno(rc_snd) != .SUCCESS) {
+        std.debug.print("rill-xray-agent: warning: socket timeouts not applied (tv={d}B rcv={s} snd={s}); the per-request deadline still bounds the worker\n", .{
+            @sizeOf(Timeval),
+            @tagName(linux.errno(rc_rcv)),
+            @tagName(linux.errno(rc_snd)),
+        });
+        return false;
+    }
+    return true;
 }
 
 /// Counted futex semaphore. `std.Io.Mutex` needs an Io driver in Zig 0.17 and
@@ -396,10 +409,9 @@ pub fn serveWithQueue(alloc: Allocator, path: []const u8, queue: *BoundedQueue, 
             _ = linux.close(conn);
             break;
         }
-        if (!applySocketTimeouts(conn)) {
-            _ = linux.close(conn);
-            continue;
-        }
+        // Best effort: the absolute per-request deadline below is what bounds
+        // a stalled peer, so a rejected SO_RCVTIMEO must not drop the peer.
+        _ = applySocketTimeouts(conn);
         if (!queue.tryAcquire()) {
             const body = "{\"error\":{\"code\":\"serverBusy\",\"message\":\"concurrency limit reached\"},\"ok\":false,\"requestId\":\"unknown\",\"schemaVersion\":3}\n";
             _ = linux.write(conn, body.ptr, body.len);
