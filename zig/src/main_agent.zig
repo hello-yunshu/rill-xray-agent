@@ -58,9 +58,9 @@ fn proxy(alloc: std.mem.Allocator, upstream: []const u8, envelope: util.Value, d
 
 fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const agent: *Agent = @ptrCast(@alignCast(ctx));
-    defer {
-        _ = std.os.linux.close(fd);
-    }
+    // The IPC server owns the accepted descriptor and closes it after this
+    // handler returns (a handler-side close double-closes the fd and can hit a
+    // newer connection that reused the number).
     const deadline = ipc.Deadline.in(ipc.REQUEST_DEADLINE_MS);
     var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
     defer arena.deinit();

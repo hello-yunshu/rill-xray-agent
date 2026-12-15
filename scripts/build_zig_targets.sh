@@ -2,12 +2,17 @@
 # Cross-compile the five native Zig entrypoints for the OpenWrt musl targets.
 #
 # Produces, per target:
-#   dist/zig/<target>/bin/rill-xray-agent-{runtime,agent,apply,auto-evaluate,root-policy}
+#   dist/zig/<target>/bin/rill-xray-agent-{runtime,agent,auto-evaluate,root-policy}
 #   dist/zig/<target>/SHA256SUMS          (sha256sum format, sorted)
-#   dist/zig/<target>/manifest.json       (target, cpu, files, sizes, digests)
+#   dist/zig/<target>/manifest.json       (target, cpu, files, sizes, digests,
+#                                          buildCommit, sourceSha256)
 #
-# The benchmark-only auditbench binary is removed from the distribution tree so
-# only the shipped entrypoints are covered by SHA256SUMS.
+# The benchmark-only auditbench binary and the research ``apply`` entrypoint are
+# removed from the distribution tree: production Apply is the complete Python
+# executor, so the native apply binary must never ship as a production entry.
+# Only the shipped entrypoints are covered by SHA256SUMS/manifest.json, and the
+# finished manifest is self-checked with the same strict validator the
+# installer uses (scripts/native_payload_check.py).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,6 +34,10 @@ OUT="${OUT_DIR:-$ROOT/integrations/xray_bash_onekey/assets/zig}"
 # installer can prove the distribution it installs was built from this commit;
 # a local rebuild leaves it empty (a commit cannot contain its own hash).
 BUILD_COMMIT="${BUILD_COMMIT:-}"
+# Trusted source identity: a deterministic digest over the tracked Zig build
+# inputs. It lets the installer/manifest checker tie payload bytes to the
+# committed source tree without embedding a commit hash into itself.
+SOURCE_SHA256="$(python3 "$ROOT/scripts/zig_source_digest.py")"
 
 # target | cpu ("" = Zig default/baseline)
 TARGETS=(
@@ -50,16 +59,16 @@ for entry in "${TARGETS[@]}"; do
     args+=(-Dcpu="$cpu")
   fi
   ( cd "$ROOT/zig" && "$ZIG" build "${args[@]}" --release=safe --prefix "$dest" -Daudit-legacy-scan=false )
-  rm -f "$dest/bin/rill-xray-agent-auditbench"
+  rm -f "$dest/bin/rill-xray-agent-auditbench" "$dest/bin/rill-xray-agent-apply"
 
   (
     cd "$dest/bin"
-    sha256sum rill-xray-agent-agent rill-xray-agent-apply \
-      rill-xray-agent-auto-evaluate rill-xray-agent-root-policy \
-      rill-xray-agent-runtime | sort -k2 > ../SHA256SUMS
+    sha256sum rill-xray-agent-agent rill-xray-agent-auto-evaluate \
+      rill-xray-agent-root-policy rill-xray-agent-runtime | sort -k2 > ../SHA256SUMS
   )
 
   ZIG_VERSION="$ZIG_VERSION" TARGET="$target" CPU="$cpu" DEST="$dest" BUILD_COMMIT="$BUILD_COMMIT" \
+    SOURCE_SHA256="$SOURCE_SHA256" \
     python3 - <<'PY'
 import hashlib, json, os
 from pathlib import Path
@@ -79,11 +88,14 @@ manifest = {
     'optimize': 'ReleaseSafe',
     'linkage': 'static',
     'buildCommit': os.environ.get('BUILD_COMMIT') or '',
+    'sourceSha256': os.environ['SOURCE_SHA256'],
     'files': files,
 }
 (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(f"  {os.environ['TARGET']}: {len(files)} binaries")
 PY
+  python3 "$ROOT/integrations/xray_bash_onekey/repository_files/scripts/native_payload_check.py" \
+    --root "$dest" --triple "$target" --check
 done
 
 echo "wrote $OUT"

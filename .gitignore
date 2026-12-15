@@ -3,3 +3,6 @@ __pycache__/
 zig/.zig-cache/
 zig/zig-out/
 zig/zig-out-legacy/
+
+# Trae task attachments are internal handoff files, never product inputs.
+.attachments/

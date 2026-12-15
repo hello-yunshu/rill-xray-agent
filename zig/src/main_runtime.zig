@@ -76,9 +76,9 @@ const ArenaPool = struct {
 
 fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const service: *svc.RuntimeService = @ptrCast(@alignCast(ctx));
-    defer {
-        _ = std.os.linux.close(fd);
-    }
+    // The IPC server owns the accepted descriptor and closes it after this
+    // handler returns (a handler-side close double-closes the fd and can hit a
+    // newer connection that reused the number).
     // Absolute request budget: every blocking socket operation below is bounded
     // by what is left of it, so a slow-drip peer cannot extend a request (and
     // its concurrency slot) indefinitely.

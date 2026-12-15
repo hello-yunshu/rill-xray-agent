@@ -88,11 +88,23 @@ pub fn inspect(alloc: Allocator, root: []const u8) !Inspect {
     // Shared lifecycle lock + ancestor checks (RX-F). The Python manager takes
     // `.lifecycle.lock` (LOCK_EX) for every install/rollback/switch, so taking
     // it shared here guarantees the state.json and the binary we hash belong to
-    // the same installed generation instead of a half-switched tree. A missing
-    // lock file (nothing installed yet / not yet created) degrades to "no
-    // lock", exactly like Python's shared lock path.
+    // the same installed generation instead of a half-switched tree.
+    //
+    // A failed acquisition is NEVER downgraded to an unlocked read: an
+    // installed tree we cannot lock consistently is reported as unavailable.
+    // The only tolerated case is a genuinely absent lock on a tree with no
+    // installed state (nothing to protect yet).
     const lock_path = try std.fmt.allocPrint(alloc, "{s}/.lifecycle.lock", .{root});
-    var lifecycle_lock: ?fs.FileLock = fs.FileLock.acquireShared(lock_path) catch null;
+    var lifecycle_lock: ?fs.FileLock = null;
+    var lock_failure: ?[]const u8 = null;
+    var lock_missing = false;
+    if (acquireLifecycleLock(lock_path)) |lock| {
+        lifecycle_lock = lock;
+    } else |err| switch (err) {
+        error.FileNotFound => lock_missing = true,
+        error.LockBusy => lock_failure = "recovery-required",
+        else => lock_failure = "unavailable",
+    }
     defer if (lifecycle_lock) |*l| l.release();
     // Symlinked ancestors would make every later check meaningless: O_NOFOLLOW
     // only constrains the final path component.
@@ -101,6 +113,33 @@ pub fn inspect(alloc: Allocator, root: []const u8) !Inspect {
             .supported = true,
             .available = false,
             .reason = "unsafe-path",
+            .version = null,
+            .target_os = platform.os,
+            .target_arch = platform.arch,
+            .target_libc = platform.libc,
+            .api_version = SUPPORTED_API_VERSION,
+        };
+    }
+    if (lifecycle_lock) |*lock| {
+        // A lock that is not a regular file (directory, FIFO, device) is not
+        // the manager's lock: refuse to report a verified install through it.
+        const lock_st = fs.fdStat(.{ .fd = lock.fd }) catch null;
+        if (lock_st == null or !std.os.linux.S.ISREG(lock_st.?.mode)) lock_failure = "unsafe-path";
+    }
+    if (lock_missing) {
+        // Missing lock + an installed state means the lifecycle lock vanished
+        // underneath us; that is not "nothing installed".
+        const state_st = fs.statTry(try std.fmt.allocPrint(alloc, "{s}/state.json", .{root})) catch |err| switch (err) {
+            error.FileNotFound => null,
+            else => return err,
+        };
+        if (state_st != null) lock_failure = "recovery-required";
+    }
+    if (lock_failure) |reason| {
+        return .{
+            .supported = true,
+            .available = false,
+            .reason = reason,
             .version = null,
             .target_os = platform.os,
             .target_arch = platform.arch,
@@ -124,6 +163,17 @@ pub fn inspect(alloc: Allocator, root: []const u8) !Inspect {
     if (pending) {
         out.reason = "recovery-required";
         return out;
+    }
+    // An installed generation recorded with an incompatible runtime API is not
+    // "unknown": the consumer cannot interpret it and must not report it as
+    // available. A missing field keeps the historical/legacy contract.
+    if (state) |s| {
+        if (util.getInt(s, "runtimeApiVersion")) |api| {
+            if (api != SUPPORTED_API_VERSION) {
+                out.reason = "api-mismatch";
+                return out;
+            }
+        }
     }
     const version = if (state) |s| util.getStr(s, "version") else null;
     if (version) |v| {
@@ -177,6 +227,22 @@ fn hasPendingTransaction(alloc: Allocator, root: []const u8) !bool {
         if (util.startsWith(name, ".txn-")) return true;
     }
     return false;
+}
+
+/// Bounded shared lifecycle lock. A lifecycle writer (install/rollback/switch)
+/// may hold LOCK_EX; instead of blocking an IPC worker forever we wait a short,
+/// fixed window and then report the tree as recovery-required.
+const LOCK_WAIT_TIMEOUT_MS: u64 = 2000;
+const LOCK_WAIT_STEP_MS: u64 = 10;
+
+fn acquireLifecycleLock(path: []const u8) !fs.FileLock {
+    var waited: u64 = 0;
+    while (true) {
+        if (try fs.FileLock.tryAcquireShared(path)) |lock| return lock;
+        if (waited >= LOCK_WAIT_TIMEOUT_MS) return error.LockBusy;
+        util.sleepMillis(LOCK_WAIT_STEP_MS);
+        waited += LOCK_WAIT_STEP_MS;
+    }
 }
 
 /// Every ancestor of `path` must be a real directory (no symlink components).
@@ -270,6 +336,8 @@ test "rillml status requires a verified binary identity, not just a version fiel
     try test_fs.writeAtomic(bin_path, "#!/bin/true\n", 0o755);
     const digest = try test_fs.fileSha256NoFollow(bin_path);
     const size = try test_fs.fileSize(bin_path);
+    const lock_path = try std.fmt.allocPrint(a, "{s}/.lifecycle.lock", .{root});
+    try test_fs.writeAtomic(lock_path, "", 0o600);
 
     // 1. A version without a matching binary record is NOT available.
     var state = util.objAlloc(a);
@@ -316,6 +384,66 @@ test "rillml status requires a verified binary identity, not just a version fiel
     info = try inspect(a, root);
     try std.testing.expect(!info.available);
     try std.testing.expectEqualStrings("recovery-required", info.reason.?);
+}
+
+test "rillml status never degrades a lock failure to an unlocked verified read" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("rillml-lock") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    try test_fs.mkdirp(try std.fmt.allocPrint(a, "{s}/current", .{root}));
+    const bin_path = try std.fmt.allocPrint(a, "{s}/current/rill-runtime", .{root});
+    try test_fs.writeAtomic(bin_path, "#!/bin/true\n", 0o755);
+    var record = util.objAlloc(a);
+    const bin_digest = try test_fs.fileSha256NoFollow(bin_path);
+    try util.putStr(&record, "sha256", &bin_digest);
+    try util.putInt(&record, "size", @intCast(try test_fs.fileSize(bin_path)));
+    var state = util.objAlloc(a);
+    try util.putStr(&state, "version", "1.2.3");
+    try util.putInt(&state, "runtimeApiVersion", 2);
+    try util.put(&state, "currentRecord", record);
+    const state_path = try std.fmt.allocPrint(a, "{s}/state.json", .{root});
+    try test_fs.writeJson(a, state_path, state, 0o600);
+    const lock_path = try std.fmt.allocPrint(a, "{s}/.lifecycle.lock", .{root});
+
+    // A missing lifecycle lock on an INSTALLED tree is not "nothing installed".
+    var info = try inspect(a, root);
+    try std.testing.expect(!info.available);
+    try std.testing.expectEqualStrings("recovery-required", info.reason.?);
+
+    // A lock that is not a regular file cannot vouch for the tree.
+    try test_fs.mkdirp(lock_path);
+    info = try inspect(a, root);
+    try std.testing.expect(!info.available);
+    try std.testing.expectEqualStrings("unavailable", info.reason.?);
+    try test_fs.removeTree(lock_path);
+
+    // A lifecycle writer holding LOCK_EX must time out, never block forever.
+    try test_fs.writeAtomic(lock_path, "", 0o600);
+    var writer = try test_fs.FileLock.acquire(lock_path);
+    info = try inspect(a, root);
+    try std.testing.expect(!info.available);
+    try std.testing.expectEqualStrings("recovery-required", info.reason.?);
+    writer.release();
+
+    // An incompatible recorded runtime API is a rejection, not a fallback.
+    var bad = util.objAlloc(a);
+    try util.putStr(&bad, "version", "1.2.3");
+    try util.putInt(&bad, "runtimeApiVersion", 99);
+    try util.put(&bad, "currentRecord", record);
+    try test_fs.writeJson(a, state_path, bad, 0o600);
+    info = try inspect(a, root);
+    try std.testing.expect(!info.available);
+    try std.testing.expectEqualStrings("api-mismatch", info.reason.?);
+
+    // Restoring the supported API version makes it available again: the
+    // rejection above is caused by the API value, not by the lock cleanup.
+    try test_fs.writeJson(a, state_path, state, 0o600);
+    info = try inspect(a, root);
+    try std.testing.expect(info.available);
+    try std.testing.expectEqualStrings("1.2.3", info.version.?);
 }
 
 test "a world-writable installed binary is never reported as verified" {

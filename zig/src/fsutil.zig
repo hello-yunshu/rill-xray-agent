@@ -657,6 +657,24 @@ pub const FileLock = struct {
         }
     }
 
+    /// Non-blocking shared lock: returns null when a writer holds the lock.
+    /// Callers that must not stall an IPC worker loop over this with a
+    /// deadline instead of blocking indefinitely on a foreign holder.
+    pub fn tryAcquireShared(path: []const u8) !?FileLock {
+        const f = try openReadNoFollow(path);
+        switch (linux.errno(linux.flock(f.fd, LOCK_SH | LOCK_NB))) {
+            .SUCCESS => return .{ .fd = f.fd },
+            .AGAIN => {
+                f.close();
+                return null;
+            },
+            else => {
+                f.close();
+                return FsError.Io;
+            },
+        }
+    }
+
     pub fn release(self: *FileLock) void {
         _ = linux.flock(self.fd, LOCK_UN);
         _ = linux.close(self.fd);

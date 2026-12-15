@@ -271,6 +271,10 @@ fn workerMain(w: *Worker) void {
             // The slot is released before the exit registration: drain waits
             // for `exited`, and only then may the queue be destroyed.
             queue.release();
+            // The server is the ONLY owner of the accepted descriptor. A
+            // handler-side close would double-close it and, under connection
+            // churn, could close a freshly accepted connection that reused the
+            // same fd number (observed as sporadic client resets).
             _ = linux.close(j.fd);
             server.mutex.lock();
             w.busy = false;

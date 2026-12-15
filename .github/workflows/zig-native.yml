@@ -14,6 +14,7 @@ concurrency:
 env:
   ZIG_VERSION: 0.17.1
   ZIG_SHA256_X86_64: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+  BUNDLE_REL: integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz
 
 jobs:
   native:
@@ -58,6 +59,15 @@ jobs:
         run: |
           python3 -m pip install --break-system-packages --quiet pytest
           PYTHONPATH=python python3 -m pytest tests/zig_equivalence -q
+      - name: Native payload manifest/ELF negative tests
+        run: |
+          python3 -m pytest tests/test_native_payload_manifest.py -q
+      - name: RX-FINAL-06 boundary fixtures (capacity/pending/replay/50 restarts)
+        run: |
+          python3 scripts/rx_boundaries.py \
+            --binary zig/zig-out/bin/rill-xray-agent-runtime \
+            --restart-cycles 50 --report-json /tmp/rx-boundaries.json
+          cat /tmp/rx-boundaries.json
       - name: Cross-arch musl builds (x86_64 / aarch64 / armv7)
         run: |
           cd zig
@@ -73,13 +83,15 @@ jobs:
           done
 
   pid1-install:
-    # RX-A: the REAL installer must select the native Zig runtime by default on
-    # both PID1 distributions, prove the running process is the installed ELF,
-    # serve a real business IPC closed loop, and support Zig->Python->Zig
-    # switching plus a fail-closed rollback on a tampered payload.
+    # RX-FINAL-01/02/03: the REAL installer must select the native Zig runtime
+    # by default from the REAL canonical bundle (through the REAL bootstrap),
+    # prove the running process is the installed ELF, keep the production
+    # Runtime limits, serve a real business IPC closed loop, support
+    # Zig->Python->Zig switching, roll back after an injected post-commit
+    # failure, and preserve operator-owned drop-ins.
     name: PID1 install (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -102,17 +114,22 @@ jobs:
             "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
           mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
-      - name: Build the distribution from THIS commit
-        run: |
-          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig OUT_DIR=/tmp/zigdist \
-            bash scripts/build_zig_targets.sh
-          python3 -c "import json,sys;m=json.load(open('/tmp/zigdist/x86_64-linux-musl/manifest.json'));assert m['buildCommit'].startswith(sys.argv[1]),m['buildCommit'];print('distribution built from',m['buildCommit'])" "$GITHUB_SHA"
-      - name: Run the real installer + PID1 suite
+      - name: Build the canonical distribution bundle from THIS commit
         run: |
           set -euo pipefail
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig \
+            OUT_DIR="$PWD/integrations/xray_bash_onekey/assets/zig" \
+            bash scripts/build_zig_targets.sh
+          python3 scripts/sync_xray_payload.py
+          python3 scripts/verify_zig_distribution.py --commit "$GITHUB_SHA" \
+            --assets integrations/xray_bash_onekey/assets/zig \
+            --bundle "$BUNDLE_REL" --sha-file /tmp/bundle.sha
+      - name: Run the real bundle install + PID1 suite
+        run: |
+          set -euo pipefail
+          BUNDLE_SHA=$(cat /tmp/bundle.sha)
           docker run -d --name zigpid1 --privileged \
             --mount "type=bind,src=$PWD,dst=/repo,ro" \
-            --mount "type=bind,src=/tmp/zigdist,dst=/dist,ro" \
             "${{ matrix.tag }}" /sbin/init
           trap 'docker rm -f zigpid1 >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 60); do
@@ -120,14 +137,19 @@ jobs:
             sleep 1
           done
           echo "==> PID1: $(docker exec zigpid1 bash -c 'ps -p 1 -o comm=')"
-          docker exec -e SRC=/repo/integrations/xray_bash_onekey/repository_files \
-            -e ZIG_PAYLOAD=/dist/x86_64-linux-musl \
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$BUNDLE_SHA" \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
             -e EXPECT_COMMIT="$GITHUB_SHA" \
             zigpid1 bash /repo/qualification/zig-install.sh
 
   qemu:
-    # RX-10: prove the cross-arch payload is really installed and serves
-    # business IPC, not just that it links and creates a socket.
+    # RX-FINAL-01/07: prove the cross-arch payload inside the SAME canonical
+    # bundle is really installed through the bootstrap and serves business IPC,
+    # not just that it links and creates a socket. DESTDIR install scope: this
+    # is NOT a claim of full ARM systemd lifecycle or OpenWrt procd support.
     name: qemu install+ipc (${{ matrix.arch }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -155,57 +177,50 @@ jobs:
             "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
           mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
-      - name: Build ${{ matrix.arch }} musl payload
-        run: |
-          cd zig
-          extra=()
-          if [ -n "${{ matrix.cpu }}" ]; then extra+=("-Dcpu=${{ matrix.cpu }}"); fi
-          /opt/zig/zig build --release=safe -Dtarget="${{ matrix.target }}" "${extra[@]}" --prefix /tmp/dist
       - name: Register foreign-arch emulation
         uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64,arm
-      - name: Execute under QEMU (foreign-arch container)
+      - name: Build the canonical distribution bundle from THIS commit
         run: |
-          docker run --rm --platform "${{ matrix.platform }}" \
-            -v /tmp/dist:/dist:ro "${{ matrix.image }}" sh -eu -c '
-              mkdir -p /tmp/state /tmp/ops /tmp/txn
-              /dist/bin/rill-xray-agent-runtime \
-                --state-root /tmp/state --txn-root /tmp/txn \
-                --socket /tmp/rt.sock --allowed-uid 0 &
-              pid=$!
-              for i in $(seq 1 100); do [ -S /tmp/rt.sock ] && break; sleep 0.1; done
-              if [ ! -S /tmp/rt.sock ]; then echo "socket missing"; kill $pid; exit 1; fi
-              kill -TERM $pid
-              wait $pid || true
-              test -f /tmp/state/runtime-state.json || test -d /tmp/state
-              echo "qemu-${{ matrix.arch }}-ok"
-            '
-      - name: Build the installable distribution from THIS commit
-        run: |
-          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig OUT_DIR=/tmp/zigdist \
+          set -euo pipefail
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig \
+            OUT_DIR="$PWD/integrations/xray_bash_onekey/assets/zig" \
             bash scripts/build_zig_targets.sh
-      - name: Real install + business IPC under QEMU (${{ matrix.arch }})
+          python3 scripts/sync_xray_payload.py | tee /tmp/sync.log
+          python3 scripts/verify_zig_distribution.py --commit "$GITHUB_SHA" \
+            --assets integrations/xray_bash_onekey/assets/zig \
+            --bundle "$BUNDLE_REL" --sha-file /tmp/bundle.sha
+          echo "BUNDLE_SHA=$(cat /tmp/bundle.sha)" >> "$GITHUB_ENV"
+      - name: Real bootstrap install + business IPC under QEMU (${{ matrix.arch }})
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
-            -v "$PWD:/repo:ro" -v /tmp/zigdist:/dist:ro "${{ matrix.image }}" sh -eux -c '
+            -v "$PWD:/repo:ro" -v "$PWD/${{ env.BUNDLE_REL }}:/bundle/bundle.tar.gz:ro" \
+            -e BUNDLE=/bundle/bundle.tar.gz -e BUNDLE_SHA="$BUNDLE_SHA" \
+            -e TARGET="${{ matrix.target }}" -e EXPECT_COMMIT="$GITHUB_SHA" \
+            "${{ matrix.image }}" sh -eux -c '
               command -v python3 >/dev/null 2>&1 || {
                 apt-get update -qq
                 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3
               }
-              export RILL_AGENT_ZIG_PAYLOAD=/dist/${{ matrix.target }}
-              export RILL_AGENT_EXPECT_BUILD_COMMIT=${{ github.sha }}
-              DESTDIR=/tmp/root \
-                bash /repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh --impl zig
+              # The ONLY installation input is the canonical bundle via the
+              # real bootstrap: no external payload, no source-tree binaries.
+              export RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE"
+              export RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA"
+              export RILL_AGENT_EXPECT_BUILD_COMMIT="$EXPECT_COMMIT"
+              DESTDIR=/tmp/root bash /repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh --impl zig
               ls -l /tmp/root/opt/rill-xray-agent/bin/native/
               cat /tmp/root/etc/rill-xray-agent/implementation.json
               test -x /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime
-              # The whole script is single quoted, so the patterns must use
-              # double quotes: an inner single quote would end the script.
+              # The single-quoted script cannot contain a single quote.
               grep -qF "\"implementation\": \"zig\"" /tmp/root/etc/rill-xray-agent/implementation.json
-              grep -qF "\"target\": \"${{ matrix.target }}\"" /tmp/root/etc/rill-xray-agent/implementation.json
-              grep -qF "\"buildCommit\": \"${{ github.sha }}\"" /tmp/root/etc/rill-xray-agent/implementation.json
-              echo "native payload recorded: ${{ matrix.target }}"
+              grep -qF "\"target\": \"$TARGET\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qF "\"buildCommit\": \"$EXPECT_COMMIT\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qE "\"sourceSha256\": \"[0-9a-f]{64}\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              # The implementation drop-in must keep the production limits.
+              for arg in "--max-completed 4096" "--ledger-max-entries 65536" "--ledger-max-bytes 67108864" "--replay-protection-seconds 21600"; do
+                grep -qF "$arg" /tmp/root/etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf
+              done
               mkdir -p /run/rill-xray-agent /tmp/state /tmp/txn
               /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime \
                 --state-root /tmp/state --txn-root /tmp/txn \
@@ -216,7 +231,7 @@ jobs:
               python3 /repo/qualification/zig-ipc-client.py /run/rill-xray-agent/runtime.sock
               kill -TERM $pid || true
               wait $pid || true
-              echo "qemu-install-${{ matrix.arch }}-ok"
+              echo "qemu-install-$TARGET-ok"
             '
 
   pid1:
