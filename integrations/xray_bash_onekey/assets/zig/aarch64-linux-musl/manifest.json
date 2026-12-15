@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "target": "aarch64-linux-musl",
+  "cpu": "baseline",
+  "zigVersion": "0.17.1",
+  "optimize": "ReleaseSafe",
+  "linkage": "static",
+  "buildCommit": "",
+  "sourceSha256": "0758ff8a6cd5f0cc346f6435e49058875976c757719e2df7db341a190ba35b1c",
+  "files": [
+    {
+      "name": "rill-xray-agent-agent",
+      "bytes": 4453952,
+      "sha256": "3b2ec34142122a256f96f00515f71d3694d3bbcdff4f2af1fb47cfe54a714b3c"
+    },
+    {
+      "name": "rill-xray-agent-auto-evaluate",
+      "bytes": 4246328,
+      "sha256": "57874aeb11a4d0c8bcf18bb6150d6793243e8d0da9a2579223957308155c62e7"
+    },
+    {
+      "name": "rill-xray-agent-root-policy",
+      "bytes": 4982064,
+      "sha256": "1ce8155fbfa2d5be526d35695546f034c66eaa837bae18d0a1755068e788ef50"
+    },
+    {
+      "name": "rill-xray-agent-runtime",
+      "bytes": 7207376,
+      "sha256": "4ce7bee613692221b4512242e7a3c4341240dd791da39fa2b79f7172e8e09edb"
+    }
+  ]
+}

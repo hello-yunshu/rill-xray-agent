@@ -1,0 +1,21 @@
+[Unit]
+Description=Rill Xray Agent native runtime (Zig qualification)
+After=local-fs.target
+[Service]
+Type=simple
+# The native daemon resolves its peer allowlist dynamically (root, its own
+# account and the service account) unless an explicit list is configured.
+User=rill-xray-agent
+Group=rill-xray-agent
+UMask=0027
+RuntimeDirectory=rill-xray-agent
+RuntimeDirectoryMode=0750
+StateDirectory=rill-xray-agent-runtime
+ExecStart=/opt/rill-xray-agent/bin/rill-xray-agent-runtime \
+  --state-root /var/lib/rill-xray-agent-runtime \
+  --txn-root /var/lib/rill-xray-agent-root/transactions \
+  --socket /run/rill-xray-agent/runtime.sock
+Restart=no
+TimeoutStopSec=20
+[Install]
+WantedBy=multi-user.target

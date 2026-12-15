@@ -1,0 +1,54 @@
+{
+  "binary": "/workspace/rill-xray-agent-zszafpde/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime",
+  "binary_sha256": "9e4cc266b6cb6e5be4b9b8851da99dda1402d0a2e52e94eb7620aa68427b5f53",
+  "completed": true,
+  "failed_scenarios": 0,
+  "finished_at_epoch_seconds": 1797347211,
+  "scenarios": {
+    "ledger-bytes": {
+      "completed": true,
+      "ledger_bytes_at_cap": 342,
+      "rejection_code": "operationError"
+    },
+    "ledger-entries": {
+      "completed": true,
+      "ledger_entries_at_cap": 1,
+      "rejection_code": "operationError"
+    },
+    "pending": {
+      "admitted_after_close": true,
+      "cap": 2,
+      "completed": true,
+      "idempotent_retry": true,
+      "rejection_code": "pendingCapacityExhausted"
+    },
+    "replay": {
+      "closed_conflict": "contractViolation",
+      "closed_replay": "idempotent",
+      "completed": true,
+      "different_identity": "contractViolation",
+      "replay_protection_seconds": 60,
+      "same_identity": "idempotent"
+    },
+    "restarts": {
+      "completed": true,
+      "cycles": 50,
+      "fd_peak": 4,
+      "non_zero_exits": 0,
+      "normal_cycles": 45,
+      "slow_connection_cycles": 5,
+      "slow_connection_exits": [
+        74,
+        74,
+        74,
+        74,
+        0
+      ],
+      "state_recovered_after_cycles": true
+    }
+  },
+  "zig_tests": {
+    "detail": "+- run test 28 pass (28 total) 9s MaxRSS:10M |    +- compile test debug native success 3s MaxRSS:162M |       +- options success",
+    "ok": true
+  }
+}

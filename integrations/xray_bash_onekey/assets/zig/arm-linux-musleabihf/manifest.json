@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "target": "arm-linux-musleabihf",
+  "cpu": "cortex_a7",
+  "zigVersion": "0.17.1",
+  "optimize": "ReleaseSafe",
+  "linkage": "static",
+  "buildCommit": "",
+  "sourceSha256": "0758ff8a6cd5f0cc346f6435e49058875976c757719e2df7db341a190ba35b1c",
+  "files": [
+    {
+      "name": "rill-xray-agent-agent",
+      "bytes": 4054988,
+      "sha256": "ec9b00e506409356fca31dd2858cd755b023127a9f7fde8aac39606b9c13e9d3"
+    },
+    {
+      "name": "rill-xray-agent-auto-evaluate",
+      "bytes": 3870424,
+      "sha256": "40052a6385f681c69379383eab3d7b8cb7d145d34312b47d58beef442e22223a"
+    },
+    {
+      "name": "rill-xray-agent-root-policy",
+      "bytes": 4453700,
+      "sha256": "29cf8673bd716cab33994a95469179eba73d41ff93233213eb4b77b0c874576b"
+    },
+    {
+      "name": "rill-xray-agent-runtime",
+      "bytes": 6299708,
+      "sha256": "ccea14903f23cc2220241d752e301343da5e115b53e16394e24adfb411ea50b4"
+    }
+  ]
+}

@@ -1,0 +1,342 @@
+name: Zig Native
+# Native (Zig) build + test gates for the port that is converging on main.
+# Nothing here touches the production Python entry points in bin/: the native
+# binaries are built, tested and measured as qualification artifacts only, and
+# no Release/tag/asset is produced.
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIG_VERSION: 0.17.1
+  ZIG_SHA256_X86_64: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+  BUNDLE_REL: integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz
+
+jobs:
+  native:
+    # RX-14: both supported PID1 distributions must build and pass the suite.
+    name: build+test (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-24.04
+            image: ubuntu:24.04
+          - name: debian-12
+            image: debian:12
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - name: Base packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils python3 python3-venv python3-pip git
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Zig ${{ env.ZIG_VERSION }} (checksum verified)
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+          /opt/zig/zig version
+      - name: Build (Debug + ReleaseSafe)
+        run: |
+          cd zig
+          /opt/zig/zig build --summary all
+          /opt/zig/zig build --release=safe --summary all
+      - name: Native unit tests
+        run: cd zig && /opt/zig/zig build test --summary all
+      - name: Python <-> Zig equivalence
+        run: |
+          python3 -m pip install --break-system-packages --quiet pytest
+          PYTHONPATH=python python3 -m pytest tests/zig_equivalence -q
+      - name: Native payload manifest/ELF negative tests
+        run: |
+          python3 -m pytest tests/test_native_payload_manifest.py -q
+      - name: RX-FINAL-06 boundary fixtures (capacity/pending/replay/50 restarts)
+        run: |
+          python3 scripts/rx_boundaries.py \
+            --binary zig/zig-out/bin/rill-xray-agent-runtime \
+            --restart-cycles 50 --report-json /tmp/rx-boundaries.json
+          cat /tmp/rx-boundaries.json
+      - name: Cross-arch musl builds (x86_64 / aarch64 / armv7)
+        run: |
+          cd zig
+          for target in x86_64-linux-musl aarch64-linux-musl arm-linux-musleabihf; do
+            /opt/zig/zig build --release=safe -Dtarget="$target" --prefix "/tmp/dist/$target"
+          done
+          ls -lR /tmp/dist | head -50
+      - name: Payload size gate (RX-15, per target)
+        run: |
+          for target in x86_64-linux-musl aarch64-linux-musl arm-linux-musleabihf; do
+            echo "== $target"
+            python3 scripts/check_zig_payload_size.py --dist "/tmp/dist/$target"
+          done
+
+  pid1-install:
+    # RX-FINAL-01/02/03: the REAL installer must select the native Zig runtime
+    # by default from the REAL canonical bundle (through the REAL bootstrap),
+    # prove the running process is the installed ELF, keep the production
+    # Runtime limits, serve a real business IPC closed loop, support
+    # Zig->Python->Zig switching, roll back after an injected post-commit
+    # failure, and preserve operator-owned drop-ins.
+    name: PID1 install (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian12
+            base: debian:12
+            tag: rill-zig-pid1-debian12
+          - name: ubuntu2404
+            base: ubuntu:24.04
+            tag: rill-zig-pid1-ubuntu2404
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build systemd PID1 image
+        run: docker build -t "${{ matrix.tag }}" --build-arg BASE="${{ matrix.base }}" ci/pid1
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+      - name: Build the canonical distribution bundle from THIS commit
+        run: |
+          set -euo pipefail
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig \
+            OUT_DIR="$PWD/integrations/xray_bash_onekey/assets/zig" \
+            bash scripts/build_zig_targets.sh
+          python3 scripts/sync_xray_payload.py
+          python3 scripts/verify_zig_distribution.py --commit "$GITHUB_SHA" \
+            --assets integrations/xray_bash_onekey/assets/zig \
+            --bundle "$BUNDLE_REL" --sha-file /tmp/bundle.sha
+      - name: Run the real bundle install + PID1 suite
+        run: |
+          set -euo pipefail
+          BUNDLE_SHA=$(cat /tmp/bundle.sha)
+          docker run -d --name zigpid1 --privileged \
+            --mount "type=bind,src=$PWD,dst=/repo,ro" \
+            "${{ matrix.tag }}" /sbin/init
+          trap 'docker rm -f zigpid1 >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if docker exec zigpid1 bash -lc 'test -S /run/systemd/private' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "==> PID1: $(docker exec zigpid1 bash -c 'ps -p 1 -o comm=')"
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$BUNDLE_SHA" \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
+            -e EXPECT_COMMIT="$GITHUB_SHA" \
+            zigpid1 bash /repo/qualification/zig-install.sh
+
+  frozen-bundle:
+    # Item 4: install the COMMITTED canonical tar.gz (no rebuild, no payload
+    # replacement, no external payload mount) under a real systemd PID1 and run
+    # the same acceptance chain against that exact artifact.
+    name: Frozen bundle install (debian12 PID1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify the committed bundle is the canonical artifact
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          manifest = json.loads(
+              Path('integrations/xray_bash_onekey/CANONICAL_MANIFEST.json').read_text())
+          want = manifest['bundleSha256']
+          copies = [
+              Path('integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz'),
+              Path('integrations/xray_bash_onekey/repository_files/assets/rill-xray-agent-xray-bundle.tar.gz'),
+          ]
+          blobs = [p.read_bytes() for p in copies]
+          assert blobs[0] == blobs[1], 'the two committed bundle copies differ'
+          got = hashlib.sha256(blobs[0]).hexdigest()
+          assert got == want, (got, want)
+          Path('/tmp/frozen.sha').write_text(got + '\n')
+          print('frozen bundle', got)
+          PY
+      - name: Build systemd PID1 image
+        run: docker build -t rill-zig-pid1-frozen --build-arg BASE=debian:12 ci/pid1
+      - name: Install the frozen bundle and run the acceptance suite
+        run: |
+          set -euo pipefail
+          docker run -d --name zigfrozen --privileged \
+            --mount "type=bind,src=$PWD,dst=/repo,ro" \
+            rill-zig-pid1-frozen /sbin/init
+          trap 'docker rm -f zigfrozen >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if docker exec zigfrozen bash -lc 'test -S /run/systemd/private' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "==> PID1: $(docker exec zigfrozen bash -c 'ps -p 1 -o comm=')"
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$(cat /tmp/frozen.sha)" \
+            -e FROZEN=1 \
+            -e FROZEN_COPY="/repo/integrations/xray_bash_onekey/repository_files/assets/rill-xray-agent-xray-bundle.tar.gz" \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
+            zigfrozen bash /repo/qualification/zig-install.sh
+
+  qemu:
+    # RX-FINAL-01/07: prove the cross-arch payload inside the SAME canonical
+    # bundle is really installed through the bootstrap and serves business IPC,
+    # not just that it links and creates a socket. DESTDIR install scope: this
+    # is NOT a claim of full ARM systemd lifecycle or OpenWrt procd support.
+    name: qemu install+ipc (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-linux-musl
+            cpu: ""
+            platform: linux/arm64
+            image: arm64v8/debian:12
+          - arch: armv7
+            target: arm-linux-musleabihf
+            cpu: cortex_a7
+            platform: linux/arm/v7
+            image: arm32v7/debian:12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+      - name: Register foreign-arch emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64,arm
+      - name: Build the canonical distribution bundle from THIS commit
+        run: |
+          set -euo pipefail
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig \
+            OUT_DIR="$PWD/integrations/xray_bash_onekey/assets/zig" \
+            bash scripts/build_zig_targets.sh
+          python3 scripts/sync_xray_payload.py | tee /tmp/sync.log
+          python3 scripts/verify_zig_distribution.py --commit "$GITHUB_SHA" \
+            --assets integrations/xray_bash_onekey/assets/zig \
+            --bundle "$BUNDLE_REL" --sha-file /tmp/bundle.sha
+          echo "BUNDLE_SHA=$(cat /tmp/bundle.sha)" >> "$GITHUB_ENV"
+      - name: Real bootstrap install + business IPC under QEMU (${{ matrix.arch }})
+        run: |
+          docker run --rm --platform "${{ matrix.platform }}" \
+            -v "$PWD:/repo:ro" -v "$PWD/${{ env.BUNDLE_REL }}:/bundle/bundle.tar.gz:ro" \
+            -e BUNDLE=/bundle/bundle.tar.gz -e BUNDLE_SHA="$BUNDLE_SHA" \
+            -e TARGET="${{ matrix.target }}" -e EXPECT_COMMIT="$GITHUB_SHA" \
+            "${{ matrix.image }}" sh -eux -c '
+              command -v python3 >/dev/null 2>&1 || {
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3
+              }
+              # The ONLY installation input is the canonical bundle via the
+              # real bootstrap: no external payload, no source-tree binaries.
+              export RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE"
+              export RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA"
+              export RILL_AGENT_EXPECT_BUILD_COMMIT="$EXPECT_COMMIT"
+              DESTDIR=/tmp/root bash /repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh --impl zig
+              ls -l /tmp/root/opt/rill-xray-agent/bin/native/
+              cat /tmp/root/etc/rill-xray-agent/implementation.json
+              test -x /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime
+              # The single-quoted script cannot contain a single quote.
+              grep -qF "\"implementation\": \"zig\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qF "\"target\": \"$TARGET\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qF "\"buildCommit\": \"$EXPECT_COMMIT\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qE "\"sourceSha256\": \"[0-9a-f]{64}\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              # The implementation drop-in must keep the production limits.
+              for arg in "--max-completed 4096" "--ledger-max-entries 65536" "--ledger-max-bytes 67108864" "--replay-protection-seconds 21600"; do
+                grep -qF -e "$arg" /tmp/root/etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf
+              done
+              mkdir -p /run/rill-xray-agent /tmp/state /tmp/txn
+              /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime \
+                --state-root /tmp/state --txn-root /tmp/txn \
+                --socket /run/rill-xray-agent/runtime.sock --allowed-uid 0 &
+              pid=$!
+              for i in $(seq 1 100); do [ -S /run/rill-xray-agent/runtime.sock ] && break; sleep 0.1; done
+              test -S /run/rill-xray-agent/runtime.sock
+              python3 /repo/qualification/zig-ipc-client.py /run/rill-xray-agent/runtime.sock
+              kill -TERM $pid || true
+              wait $pid || true
+              echo "qemu-install-$TARGET-ok"
+            '
+
+  pid1:
+    # RX-14: the native daemon must start, serve and shut down under systemd as
+    # PID1 on both target distributions.
+    name: systemd PID1 smoke (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian-12
+            image: jrei/systemd-debian:12
+          - name: ubuntu-24.04
+            image: jrei/systemd-ubuntu:24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+      - name: Build x86_64 musl payload
+        run: cd zig && /opt/zig/zig build --release=safe -Dtarget=x86_64-linux-musl --prefix /tmp/dist
+      - name: Start the native runtime as a systemd unit and health-check it
+        run: |
+          container=$(docker run -d --privileged --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v /tmp/dist:/dist:ro \
+            -v "$PWD/tests/pid1:/pid1:ro" \
+            "${{ matrix.image }}" /sbin/init)
+          for i in $(seq 1 60); do
+            docker exec "$container" systemctl is-system-running >/dev/null 2>&1 && break
+            sleep 2
+          done
+          docker exec "$container" sh -eu -c '
+            id rill-xray-agent >/dev/null 2>&1 || useradd --system --home-dir /var/lib/rill-xray-agent-runtime --shell /usr/sbin/nologin rill-xray-agent
+            install -d -o rill-xray-agent -g rill-xray-agent /var/lib/rill-xray-agent-runtime
+            install -d /opt/rill-xray-agent/bin
+            install -m 0755 /dist/bin/rill-xray-agent-runtime /opt/rill-xray-agent/bin/
+            install -m 0644 /pid1/zig-native-runtime.service /etc/systemd/system/rill-xray-agent-runtime.service
+            systemctl daemon-reload
+            systemctl start rill-xray-agent-runtime.service
+            systemctl is-active rill-xray-agent-runtime.service
+            test -S /run/rill-xray-agent/runtime.sock
+            systemctl stop rill-xray-agent-runtime.service
+            systemctl is-active rill-xray-agent-runtime.service && exit 1 || true
+            journalctl -u rill-xray-agent-runtime.service --no-pager | tail -20
+          '
+          docker stop "$container" || true

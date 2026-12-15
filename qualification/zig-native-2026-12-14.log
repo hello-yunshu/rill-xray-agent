@@ -1,0 +1,141 @@
+# rill-xray-agent Zig 正式替换 — 本地资格证据
+# 日期: 2026-12-14 (Asia/Shanghai)
+# 环境: host=team-5-8kktf; uname=Linux 6.18.5 x86_64; Debian GNU/Linux 13 (trixie)
+#       Python 3.13.5; Zig 0.14.1 (PyPI ziglang wheel); qemu-user 7.2.0
+# 说明: 本文件只记录本次实际执行的命令与原始输出；不替代 canonical
+#       qualification/QUALIFICATION_SUBJECT.json（外部 checkout/签名不可用，见 [10]）。
+
+[1] Zig 构建 + 单元测试
+$ cd zig && zig build && zig build test
+BUILD_OK                      # exit=0
+
+[2] 身份门禁（宿主身份令牌不得进入 ELF / 核心树）
+$ for f in zig/zig-out/bin/rill-xray-agent-* bin/rill-xray-agent-*; do grep -qa idleleo "$f" && echo TOKEN || echo clean; done
+所有 zig-out 产物: clean
+bin/rill-xray-agent-runtime|agent|apply|auto-evaluate|root-policy: clean
+$ /tmp/zigvenv/bin/python tests/test_package_identity.py
+Ran 3 tests in 4.342s
+OK
+$ /tmp/zigvenv/bin/python scripts/verify_package_tree.py
+package tree passed (14 required paths; identity clean)
+
+[3] Python oracle ↔ Zig 等价套件
+$ python3 scripts/run_zig_equivalence.py
+...
+Ran 11 tests in 11.434s
+OK
+# 说明: tests/zig_equivalence 的 PY_CLI 已指向 python/rollback_bin（原 bin/* Python 入口）。
+
+[4] OpenWrt musl 三目标交叉编译
+$ bash scripts/build_zig_targets.sh
++ zig build -Dtarget=x86_64-linux-musl
+  x86_64-linux-musl: 5 binaries
++ zig build -Dtarget=aarch64-linux-musl
+  aarch64-linux-musl: 5 binaries
++ zig build -Dtarget=arm-linux-musleabihf -Dcpu=cortex_a7
+  arm-linux-musleabihf: 5 binaries
+
+[5] qemu-user 实际运行验证（aarch64 / armv7）
+$ sha256sum /tmp/qemu/qemu-aarch64-static /tmp/qemu/qemu-arm-static
+dce64b2dc6b005485c7aa735a7ea39cb0006bf7e5badc28b324b2cd0c73d883f  qemu-aarch64-static
+9f07762a3cd0f8a199cb5471a92402a4765f8e2fcb7fe91a87ee75da9616a806  qemu-arm-static
+$ qemu-aarch64-static -version
+qemu-aarch64 version 7.2.0 (Debian 1:7.2+dfsg-1~bpo11+2)
+$ qemu-arm-static -version
+qemu-arm version 7.2.0 (Debian 1:7.2+dfsg-1~bpo11+2)
+
+# 每个目标依次执行 root-policy status、apply 空 spool、runtime health、SIGTERM。
+=== aarch64 (aarch64-linux-musl) ===
+root-policy rc=0
+apply rc=0 (spool missing) -> {"blockedBy":["spool dir missing or symlink"],...}
+apply(empty spool) rc=0 -> {"blockedBy":["no_pending_request"],...}
+health rc=0 -> {"canApply":false,"canObserve":true,"canRecommend":true,"reasons":[],"status":"ready"}
+sigterm_exit=yes socket_after=removed
+=== armv7 (arm-linux-musleabihf) ===
+root-policy rc=0
+apply rc=0 (spool missing) -> {"blockedBy":["spool dir missing or symlink"],...}
+apply(empty spool) rc=0 -> {"blockedBy":["no_pending_request"],...}
+health rc=0 -> {"canApply":false,"canObserve":true,"canRecommend":true,"reasons":[],"status":"ready"}
+sigterm_exit=yes socket_after=removed
+
+[6] Docker PID1 资格验证：阻断
+$ command -v docker podman
+(无输出)
+$ id -u
+1000
+$ cat /etc/subuid
+node:100000:65536
+# 结论: 无 docker/podman 二进制、无 root 权限安装/启动守护进程，/etc/subuid
+#       不覆盖当前用户，rootless 容器也不可用。未做 Docker 资格验证，未伪造结果。
+
+# 替代证据（PID 命名空间 PID1，明确不等于 Docker）:
+$ unshare -U -r -f -p bash -c 'echo "seen_pid=$$"; exec "$@"' _ bin/rill-xray-agent-runtime ...
+seen_pid=1
+socket=present
+health rc=0 -> {"canApply":false,"canObserve":true,"canRecommend":true,"status":"ready"}
+pid1_sigterm_exit=yes socket_after=removed
+# runtime 以 PID1 身份收到 SIGTERM 后 1 s 内正常退出并清理 socket。
+# 该结果只证明 PID1 信号语义，不能替代 Docker 资格结论。
+
+[7] 安装 payload（DESTDIR 事务安装）
+$ DESTDIR=$T bash integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh
+Rill Xray AI 运维助手静态安装校验通过
+Rill Xray AI 运维助手已暂存安装到 $T
+install_rc=0
+$ ls -l $T/opt/rill-xray-agent/bin
+-rwxr-xr-x rill-xray-agent              190   # Python 操作员 CLI（保留）
+-rwxr-xr-x rill-xray-agent-agent        3653520
+-rwxr-xr-x rill-xray-agent-apply        3953608
+-rwxr-xr-x rill-xray-agent-auto-evaluate 3713216
+-rwxr-xr-x rill-xray-agent-root-policy  4141928
+-rwxr-xr-x rill-xray-agent-runtime      5982496
+$ head -c4 五个 Zig 入口 | od -An -tx1
+7f454c46 7f454c46 7f454c46 7f454c46 7f454c46   # ELF x86_64 (static musl)
+$ ls $T/opt/rill-xray-agent/python/rollback_bin
+rill-xray-agent  rill-xray-agent-agent  rill-xray-agent-apply
+rill-xray-agent-auto-evaluate  rill-xray-agent-root-policy
+$ $T/opt/rill-xray-agent/bin/rill-xray-agent-root-policy --root-dir $T/rp --projection $T/rp/proj.json status
+{"command":"status","ok":true,...}   # installed_rc=0
+
+[8] bundle / CANONICAL_MANIFEST / PACKAGE_SHA256SUMS 重算
+$ python3 scripts/sync_xray_payload.py
+bundle: integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz
+        -> 2870b3f5fd8a5333a1a5396d1a89a45919057757e59b8a065f4e8bade2494697
+$ python3 scripts/build_canonical_manifest.py
+wrote .../CANONICAL_MANIFEST.json (files=130, bundle=2870b3f5fd8a)
+# 两份 bundle 副本（assets/ 与 repository_files/assets/）字节一致。
+$ python3 scripts/verify_package_sums.py
+package sums passed (393)
+
+[9] 仓库门禁
+$ /tmp/zigvenv/bin/python scripts/run_all_checks.py
+schemas passed (10)
+isolated Python test modules passed (49; seed=0)
+xray integration passed (9 required paths; source/payload/bundle/version drift-free)
+Rust experimental source sanity passed (3 files; publish=false; NOT compiled or supported)
+PASS: no RillML build command under .
+no-downstream-build gate passed (RillML is consumed, never compiled)
+project memory passed (24 records)
+package tree passed (14 required paths; identity clean)
+package sums passed (393)
+canonical payload sync passed: 130 files, bundle 2870b3f5fd8a
+all source/process gates passed; seed=0; real-host gates remain open
+
+$ /tmp/shellcheck/shellcheck-v0.10.0/shellcheck --exclude=SC1091 \
+    integrations/xray_bash_onekey/repository_files/scripts/*.sh
+shellcheck_rc=0
+$ /tmp/zigvenv/bin/python scripts/verify_xray_upstream_anchor.py
+PASS: reviewed Xray host-owned install surface is byte-anchored
+$ /tmp/zigvenv/bin/python scripts/verify_public_history_hygiene.py
+public-history hygiene passed (paths, blobs, signatures, all refs/tags)
+
+[10] 阻断与未完成项
+1) Docker PID1 资格验证：阻断（见 [6]）；仅有 PID 命名空间 PID1 替代证据。
+2) canonical qualification/QUALIFICATION_SUBJECT.json：依赖外部 rill/xray checkout、
+   bundle 与签名资产，本环境不具备，未重建、未复用旧证据。
+3) Python 依赖残留：bin/rill-xray-agent 操作员 CLI（含 root-only RillML 生命周期）、
+   Xray 宿主 rill_xray_agent_manager.sh 的 JSON 读写、安装期 py_compile 仍调用 python3。
+   本次仅移除五个服务/一次性入口的 Python 运行时依赖。
+4) apply 原生执行器：全部 fail-closed 门禁后返回 native_executor_unavailable，
+   宿主变更仍由 Python RouteExecutor 承担（release 锁定，当前不可达）。
+5) rillmlStatus：基础状态已移植，manifest 全量校验未移植。

@@ -72,12 +72,34 @@ assert candidate == m_version.group(1), f"payload candidate {candidate} != {m_ve
 with tarfile.open(bundle_path, "r:gz") as archive:
     names = {member.name for member in archive.getmembers()}
 tops = {n.split("/", 1)[0] for n in names}
-assert tops == {"rill_payload", "scripts", "systemd"}, tops
+assert tops == {"rill_payload", "scripts", "systemd", "assets"}, tops
 for top in ("rill_payload", "scripts", "systemd"):
     base = repository_files / top
     expected = {f"{top}/{p.relative_to(base).as_posix()}" for p in base.rglob("*") if p.is_file()
-                and p.name != "rill_xray_agent_bootstrap.sh"}
+                and p.name != "rill_xray_agent_bootstrap.sh"
+                and "__pycache__" not in p.relative_to(base).parts
+                and not p.name.endswith(".pyc")}
     missing = expected - names
     assert not missing, f"bundle missing {sorted(missing)[:5]}"
 
-print(f"xray integration passed ({len(required)} required paths; source/payload/bundle/version drift-free)")
+# The distribution must be self-sufficient: the default Zig implementation is
+# installed from the bundle's whitelisted per-architecture payload, never from
+# an external mount. Research binaries (native apply) must not ship.
+native_entries = (
+    "rill-xray-agent-agent",
+    "rill-xray-agent-auto-evaluate",
+    "rill-xray-agent-root-policy",
+    "rill-xray-agent-runtime",
+)
+native_names = {n for n in names if n.startswith("assets/")}
+expected_native = set()
+for triple in ("x86_64-linux-musl", "aarch64-linux-musl", "arm-linux-musleabihf"):
+    expected_native.add(f"assets/zig/{triple}/manifest.json")
+    expected_native.add(f"assets/zig/{triple}/SHA256SUMS")
+    expected_native |= {f"assets/zig/{triple}/bin/{name}" for name in native_entries}
+assert native_names == expected_native, sorted(native_names ^ expected_native)[:10]
+assert not any("assets/zig/" in name and "/bin/rill-xray-agent-apply" in name for name in names)
+assert not any(".zig-cache" in name or "zig-out" in name for name in names)
+
+print(f"xray integration passed ({len(required)} required paths; "
+      "source/payload/bundle/native/version drift-free)")
