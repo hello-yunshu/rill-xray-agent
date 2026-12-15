@@ -219,7 +219,7 @@ jobs:
               grep -qE "\"sourceSha256\": \"[0-9a-f]{64}\"" /tmp/root/etc/rill-xray-agent/implementation.json
               # The implementation drop-in must keep the production limits.
               for arg in "--max-completed 4096" "--ledger-max-entries 65536" "--ledger-max-bytes 67108864" "--replay-protection-seconds 21600"; do
-                grep -qF "$arg" /tmp/root/etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf
+                grep -qF -e "$arg" /tmp/root/etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf
               done
               mkdir -p /run/rill-xray-agent /tmp/state /tmp/txn
               /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime \

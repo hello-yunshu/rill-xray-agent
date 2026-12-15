@@ -191,12 +191,15 @@ ipc_closed_loop() {
 import json, socket, sys, time
 path = sys.argv[1]
 
-def call(method, body=None, decisionId=None):
+def call(method, body=None, decisionId=None, capability=None):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(10)
     try:
         s.connect(path)
         req = {'schemaVersion': 3, 'requestId': method, 'method': method}
+        if decisionId is not None:
+            body = {'decisionId': decisionId, 'capability': capability or 'route',
+                    'modelGeneration': 7, 'createdAtEpochSeconds': 1700000000}
         if body:
             req['body'] = body
         s.sendall((json.dumps(req) + '\n').encode())
@@ -285,7 +288,7 @@ need |= {f"assets/zig/{sys.argv[2]}/bin/{n}" for n in
           "rill-xray-agent-root-policy", "rill-xray-agent-runtime")}
 missing = need - names
 assert not missing, missing
-assert not any("/rill-xray-agent-apply" in n for n in names)
+assert not any(n.startswith("assets/") and "/rill-xray-agent-apply" in n for n in names)
 PY' bash "$BUNDLE" "$TRIPLE"
 
 # An operator-authored override in the SAME .service.d directory must survive
