@@ -6,3 +6,7 @@ zig/zig-out-legacy/
 
 # Trae task attachments are internal handoff files, never product inputs.
 .attachments/
+
+# In-progress soak outputs are committed once the run completes.
+docs/bench/rx-final-2026-12-15/*.out
+docs/bench/rx-final-2026-12-15/run.log
