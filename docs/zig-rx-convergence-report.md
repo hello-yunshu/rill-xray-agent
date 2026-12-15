@@ -1,133 +1,134 @@
-# Zig 原生运行时收敛报告（RX-01…RX-15）
+# Zig 原生实现最终验收报告（RX-FINAL-01～06）
 
-状态：**可合并（mergeable / CLEAN），未合并、未发布**。按最新指示，全部门禁通过后也只停在
-ready 状态，不执行 merge、不打 Tag、不发 Release、不动下游。
+状态：**READY（停在 ready-to-merge）**。全部必需门禁通过，未合并、未打 Tag、未发 Release、
+未触发下游同步或生产部署。
+
+本轮唯一依据是 `ZIG_FINAL_READY_2026-12-15.md`（RX-FINAL-01～06 + COMMON-01）。此前文档里
+“12 小时 soak 进行中 / deferred by user”的门禁已**废止**，改为本文件记录的 60 分钟真实负载
+验收；旧 12h 数据、旧 commit 叙述不再引用。
 
 ## 1. 提交与分支
 
 | 项 | 值 |
 | --- | --- |
-| 基线 `origin/main` | `bc6dc3e715bb169622a2ef7ed336eed8288ce7af` |
-| 审计时候选分支 | `trae/agent-dd3fefb891e86868` @ `f01f5d715590` |
 | 交付分支 | `trae/agent-edbe2550b44f4c36` |
-| 受验证的代码提交 | `ce5585041299458cfacf47b38c00c1bdd02170b9`（三工作流全绿） |
-| 交付 HEAD | 分支头，见 PR 首行；其后仅追加本报告与校验和，不改变构建/测试结果 |
+| 受验证代码提交 | `f4b7f4a`（三工作流全绿，见 §6） |
+| 最终 HEAD | 本报告所在提交（PR 首行），其后不再改变构建/测试输入 |
 | PR | https://github.com/hello-yunshu/rill-xray-agent/pull/29 |
-| PR 状态 | `MERGEABLE` / `CLEAN`（全部必需检查通过） |
-| Zig | 0.17.1（官方稳定版，`ReleaseSafe`，静态，baseline CPU） |
-
-`origin/main` 在本次工作期间没有前进（`git fetch` 后仍为 `bc6dc3e`），分支 8 个提交
-全部基于该基线，未覆盖其他 Agent 的成果。
+| 被测量二进制 | `assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime`，SHA-256 `74447f5a226369061db5bb0ddb758c60d05a4c2efa03b10dc3db83520f387cb4` |
+| 二进制↔源码绑定 | 载荷 manifest `sourceSha256 = cc6114f3e8ea…68aaad`，与当前 HEAD 的 `scripts/zig_source_digest.py` 完全一致；CI 另以 `buildCommit == $GITHUB_SHA`（完整 40 位）校验 |
+| Zig | 0.17.1（官方发布包 SHA-256 校验后安装），`ReleaseSafe` + 静态 musl |
 
 ## 2. 逐项关闭状态
 
-| 项 | 内容 | 状态 | 证据 |
+| 项 | 结论 | 实现 | 真实证据 |
 | --- | --- | --- | --- |
-| RX-01 | IPC 动态 UID 鉴权 | 关闭 | `auth.zig`：未显式配置时解析 root/进程 uid/euid/服务账号；显式列表即权威、显式空列表拒绝全部；`--allow-open` 需测试模式。CI：`build+test` 两发行版 + `PID1` 全部通过 |
-| RX-02 | 审计链完整性 | 关闭 | 全量 `verify()`（逐段重读、逐事件重算 hash/链/sequence，与 `head.json` 精确比对）；`ChainMoved` 不分叉；新增「等长篡改 / 未终止尾部 / 陈旧 head」单测 |
-| RX-03 | WAL 全阶段恢复 | 关闭 | 取消/完成/未决三分支；失败保留 intent 并上报 `{operationId, reason}`；不可读 WAL 报错而非推断 0 |
-| RX-04 | Ledger 指针生命周期 | 关闭 | `ops.ledger` 指向堆对象（先分配后原地初始化），不再指向栈帧副本 |
-| RX-05 | RillML 安装身份验证 | 关闭 | `rillml.zig` 校验 `state.json` 属主/权限、`.txn-*`、`current/rill-runtime` 的 size+SHA256 与可执行/不可写；全满足才 `active`/`verified` |
-| RX-06 | 100,000 次混合 IPC + 12 小时稳定性 | 关闭（100k 已实测；12h 进行中） | 见 §3：100,000 次 0 失败、稳态斜率 0.02 kB/req；12h soak 仍在运行 |
-| RX-07 | IPC 超时与优雅退出 | 关闭 | `SO_RCVTIMEO`、`poll` 超时、SIGTERM drain 后退出；单测覆盖 |
-| RX-08 | IPC 传输批次（与 RX-07 同批） | 关闭 | 提交 `0f2c198` 一并交付；队列背压与连接级作用域由 RX-06/RX-09 压测覆盖 |
-| RX-09 | 并发安全 | 关闭 | 审计链内存段表加可重入 futex 互斥；8 并发 × 20,000 次 0 失败，稳态斜率 -0.13 kB/req |
-| RX-10 | 跨架构安装 / QEMU 实机 | 关闭（CI 实测） | `qemu smoke (aarch64)`、`qemu smoke (armv7)` 在 CI 用外来架构容器实跑 native runtime 并握手成功；本沙箱无 qemu，故以 CI 为准 |
-| RX-11 | 完整 Python Apply | 关闭 | 原生 `apply` 只做校验与隔离，未设 `RILL_NATIVE_APPLY_EXPERIMENTAL=1` 时退出码 78 且不碰 spool；等价性测试同时验证原生拒绝语义与 Python 结果一致 |
-| RX-12 | 文件与权限安全 | 关闭 | 原子写（临时文件+fsync+rename+目录 fsync）、`NOFOLLOW`/symlink 拒绝、属主/权限校验；`writeAtomic` 对符号链接返回 `UnsafePath` |
-| RX-13 | 完整升级回退 | 关闭（CI 实测） | `PID1 Systemd` 套件「real installer upgrade：mode/state preservation + auto revoke」全部 PASS |
-| RX-14 | 正式 Zig CI 与资格证据 | 关闭 | `.github/workflows/zig-native.yml`：两发行版构建+单测+等价性、三架构交叉编译、QEMU 实跑、systemd PID1 冒烟。资格产物按当前提交重建为 Zig 0.17.1 |
-| RX-15 | 产物体积 | 关闭 | 每二进制 ≤ 8 MiB、单架构总量 ≤ 40 MiB；x86_64 runtime 7,246,096 B / aarch64 7,270,216 B / armv7 6,336,540 B，CI 逐 target 校验通过 |
+| RX-FINAL-01 canonical Bundle 缺 `assets/zig/<triple>` | 关闭 | `scripts/build_canonical_manifest.py` 以**精确白名单**把三架构的 `manifest.json`、`SHA256SUMS`、四个生产入口写入正式 tar.gz；两份 bundle 与 `CANONICAL_MANIFEST.json`、`PACKAGE_SHA256SUMS` 同步；bootstrap 只在 SHA-256 匹配后逐成员校验（路径逃逸、绝对路径、重复、非普通文件、未知成员、缺少校验器）再解包；安装器取消 `RILL_AGENT_ZIG_PAYLOAD` 外部载荷旁路 | PID1 debian12/ubuntu24.04 各 **85 PASS / 0 FAIL**（`Runs` 见 §6），QEMU aarch64/armv7 均从同一 bundle 经正式 bootstrap 安装并跑通业务 IPC |
+| RX-FINAL-02 生产 Runtime 参数 | 关闭 | 安装器从**shipped unit 的 ExecStart 解析参数**并写进 `10-implementation.conf`，切换实现不再丢参数；安装时逐个断言缺失即失败（exit 67） | `systemctl show -p ExecStart` 与 `/proc/<pid>/cmdline` 同时断言 `--max-completed 4096 --ledger-max-entries 65536 --ledger-max-bytes 67108864 --replay-protection-seconds 21600`；隔离小容量 fixture 验证 Ledger/Pending 触顶与 replay 语义（§4） |
+| RX-FINAL-03 drop-in 归属 | 关闭 | 只管理 `10-implementation.conf`（备份/回退/卸载/清理都只碰这一个文件），不再 `rm -rf .service.d`；目录仅在空时 `rmdir` | PID1 套件在安装、Zig→Zig 升级、切 Python、提交后失败回退、切回 Zig、普通卸载、purge 七个阶段后都校验运营方 `50-operator.conf` 字节不变 |
+| RX-FINAL-04 manifest/ELF 严格校验 | 关闭 | 新增随 bundle 分发的 `native_payload_check.py`：顶层字段 allowlist、入口 allowlist（4 个生产入口，研究用 `apply` 拒绝）、唯一性、路径、大小上限、SHA-256（与落地字节同 fd）、ELF class/endian/machine、ARM hard-float、无 `PT_INTERP`/`PT_DYNAMIC`、program header 边界、完整 40 位 `buildCommit`、64 位 `sourceSha256` | `tests/test_native_payload_manifest.py`：**32 passed + 8 subtests**（每条拒绝路径都有负向用例），CI `build+test` 两发行版均运行 |
+| RX-FINAL-05 RillML 消费端 | 关闭 | 锁获取失败不再降级为无锁读取；区分 `FileNotFound`（无安装态=未安装，有 `state.json`=`recovery-required`）、`EACCES`/IO/非普通文件/符号链接（`unavailable`）、锁被写者占用（有界 2 s 后 `recovery-required`，不永久阻塞 worker）、`runtimeApiVersion` 不兼容（`api-mismatch`）；共享锁内读取一致 state 与 binary | `zig build test` 27/27，含新增用例（缺锁+已安装、锁为目录、写者持锁超时、API 96 拒绝、恢复后可用）；未修改/未编译 rill-ml |
+| RX-FINAL-06 最终验收负载 | 关闭 | 无 12h soak、不复用旧数据、不 sleep 凑时长；`scripts/soak_ipc.py` 记录 VmHWM/线程/FD/成功率/p50-p95-p99/大小请求分布与 `completed`；`scripts/rx_boundaries.py` 做容量/重放/50 次启停 | 见 §4：100,000 顺序 0 失败；8/16/32 并发累计 24,000 次 0 失败；**3,600.4 s 真实混合负载 221,172 次 0 失败**；边界 fixture 全部 PASS |
+| COMMON-01 仓库卫生 | 关闭 | 删除误提交的 `.attachments/` 并加入 `.gitignore` | `git ls-files` 不再包含任何附件；`verify_public_history_hygiene` 通过 |
 
-## 3. RX-06 内存证据
+## 3. 本轮修掉的真实缺陷（不是测试调整）
 
-问题根因（逐一定位并修复，非空 `releaseAlloc`，也没有无界 arena）：
+1. **bundle 不含原生载荷**：默认实现 `zig` 在真实下载链路里必然失败。现已按白名单入包，并由
+   bootstrap 成员校验 + 安装器 manifest/ELF 校验双重把关。
+2. **安装的 unit 丢生产参数**：`repository_files/systemd/rill-xray-agent-runtime.service` 的
+   `ExecStart` 缺四个生产限制（生产 Python 实现同样受影响）。已补齐，并要求安装器从 unit
+   复制参数而非重写。
+3. **drop-in 目录被整体删除**：旧实现 `rm -rf .service.d` 会清掉用户覆盖。改为只管理
+   `10-implementation.conf`。
+4. **IPC 服务端 fd 双关闭竞态**：`handleConn` 与 worker 都 `close(fd)`，连接 churn 下会误关
+   复用了同一 fd 号的新连接，表现为零星客户端 reset/EOF。改为服务端唯一持有并关闭描述符。
+   实测：修复前 6,000 次混合负载 4～9 次传输失败，修复后 8,000 次 0 失败，100k/221k 均 0 失败。
+5. **RillML 锁失败静默降级**：`acquireShared(...) catch null` 会在无法加锁时当作“没有锁”继续读取，
+   现已 fail-closed 并给出稳定 reason。
 
-1. **连接级作用域缺失**：访问日志与错误信封在 `handle()` 恢复 scratch 之后才构建，
-   `util.put*` 落到进程分配器且永不释放 → 每请求约 1.25 kB。改为整条连接安装请求作用域。
-2. **`fsutil.readJson` 不释放读缓冲**：每次读取保留整个文档（`runtime-state.json`
-   越大泄漏越多）→ 变异负载下呈二次增长。改为解析后立即 `free`。
-3. **临时路径/key 走进程分配器**：ledger `pathFor`、audit 段路径、`pending` 的 key、
-   `RouteHistory.prune()` 的全量读缓冲。统一改为请求 arena / 局部 arena。
-4. **每请求新建 arena**：改为有界 `ArenaPool`（上限 8，`reset(.retain_capacity)` 复用）。
-5. **长期缓存无上限**：`pending` 登记表改为**有界准入**（`--max-pending`，默认 4096）：
-   容量满时新身份被拒绝并返回 `pendingCapacityExhausted`，已在册的决策仍可完成、幂等重试
-   仍成功；**不再有任何静默淘汰**（旧实现的 TTL 最旧优先删除已删除，参数也已移除，因为它
-   会让同一 Decision ID 换身份重新注册并掩盖未完成的宿主副作用）。`completed` 仍受
-   `--max-completed`；路由历史按 `max_entries` 裁剪且不再每次 append 都重读整份日志。
+## 4. 验收负载与资源证据
 
-实测（`scripts/soak_ipc.py`，`/proc/<pid>/status` + `/proc/<pid>/fd` 采样）：
+二进制：`74447f5a…87cb4`（= 提交内 `assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime`）。
+报告文件在 `docs/bench/rx-final-2026-12-15/`。
 
-| 场景 | 请求数 | 失败 | RSS 起点→终点 | 预热斜率 | 稳态斜率 | 线程 | fd |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 顺序混合（默认 6 方法 + 每 500 次 mutation） | 100,000 | 0 | 1,196 → 6,052 kB | 0.10 kB/req | **0.02 kB/req** | 1 | 4 |
-| 8 并发混合 | 20,000 | 0 | 1,244 → 14,680 kB | 1.12 kB/req | **-0.13 kB/req** | 1 | 4 |
-| 12 小时稳定（2 并发，300 s 采样） | 进行中 | — | 运行中 RSS 约 18.6 MB 平稳 | — | — | 3 | — |
+| 场景 | 尝试次数 | 失败 | 时长 | 吞吐 | p50 / p95 / p99 (ms) | RSS 起→终 | VmHWM | 线程 | FD | `completed` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 顺序混合（6 方法 + 每 500 次 mutation + 每 500 次 128 KiB 大请求） | 100,000 | 0 | 1,619.5 s | 61.7/s | 13.1 / 44.1 / 56.8 | 5,420→7,576 kB | 16,132 kB | 17 | 6 | true |
+| 8 并发混合 | 8,000 | 0 | 27.0 s | 296/s | 18.9 / 69.0 / 95.7 | 7,356→11,932 kB | 11,932 kB | 17 | 6 | true |
+| 16 并发混合 | 8,000 | 0 | 25.4 s | 315/s | 34.0 / 143.2 / 200.3 | 12,672→18,840 kB | 18,840 kB | 17 | 6 | true |
+| 32 并发混合 | 8,000 | 0 | 23.9 s | 335/s | 53.1 / 243.0 / 351.3 | 23,436→34,772 kB | 34,772 kB | 17 | 7 | true |
+| **连续 60 分钟真实混合负载（8 并发，30 s 采样）** | 221,172 | 0 | **3,600.4 s** | 61.4/s | 94.9 / 397.0 / 563.8 | 5,420→9,376 kB | 40,700 kB | 17 | 13 | **true** |
 
-说明：预热段是 arena/审计段表的高水位；稳态斜率为 0（并发场景为负），即“有界高水位 +
-无无界增长”。`pending` 触顶后**拒绝**新注册（不淘汰在册条目），状态文件大小因此有上限。
-12 小时曲线的正式结论以 `--report-json` 的 `completed` 标记为准；本文件不把“已启动”写成
-“已完成”。
-退出泄漏报告只剩启动期的个位数小对象（此前每请求约 2 个）。
+补充：
+* 60 分钟运行 `requested_duration_seconds=3600`，`daemon_alive_at_end=true`，119 个采样点，
+  稳态 RSS 斜率 **0.02 kB/req**（预热 0.11 kB/req），说明高水位有界而非持续增长。
+* 大小请求交替：60 分钟里 249 个 128 KiB 请求，大请求 p95 9.2 ms，小请求 p95 397.3 ms；
+  p95 随运行时长上升来自 `health` 每次全量审计链校验（O(事件数)），属已知设计而非泄漏。
+* Arena 回收：同一进程跑完 22 万次请求后 RSS 只比起点高 3.9 MB，ArenaPool 上限 8、
+  `reset(.retain_capacity)` 复用生效。
+* 业务正确性：所有请求都断言信封 `ok=true`（含 register→rootResult→feedback→inspect 闭环），
+  `error_codes` 为空。
 
-审计链完整性没有降级：`health` 仍然每次全量 `verify()`，并发下由互斥串行化，
-100k soak 全程 `health` 无失败。
+隔离边界 fixture（`scripts/rx_boundaries.py`，同一二进制）：
 
-## 4. 环境
+| 场景 | 结果 |
+| --- | --- |
+| Ledger 条目上限（`--ledger-max-entries 1`，`--max-completed 0`） | 落盘 1 条后下一次完成被拒（`operationError`），文件数保持 1 |
+| Ledger 字节上限（`--ledger-max-bytes 400`） | 342 B 触顶后拒绝写入 |
+| Pending 准入（`--max-pending 2`） | 第 3 个身份被拒（`pendingCapacityExhausted`）；在册身份幂等重试成功；完成后可再准入 |
+| Replay | 同身份重放=`idempotent`；同 decisionId 换身份=`contractViolation`；已关闭决策重放同样幂等、换身份同样拒绝 |
+| 50 次启停（45 正常 + 5 挂起连接） | 45 次正常退出码 0；挂起连接 5 次按 drain 超时**受控退出 74**（有界、无孤儿、下次启动自动清理陈旧 socket），最终状态可恢复并服务 health/snapshot |
 
-- 本地：Linux 容器（无 docker / systemd / qemu-user-static，apt 源无 qemu 包），
-  Zig 0.17.1（`~/opt/zig-0.17.1`），Python 3.13，非 root 用户 + 受限 sudo。
-- CI：GitHub Actions `ubuntu-24.04` runner；构建容器 `ubuntu:24.04` / `debian:12`；
-  QEMU 作业用 `arm64v8/debian:12`、`arm32v7/debian:12`（`docker/setup-qemu-action`）；
-  PID1 作业用 `jrei/systemd-debian:12`、`jrei/systemd-ubuntu:24.04`。
-- 未触碰生产路由器 `192.168.2.1`，未修改 `rill-ml` 仓库。
+`replay-protection-seconds` 说明（如实记录）：该参数在 Python 与 Zig 两个实现里都被解析、
+校验并记录，但**不作为时间窗拒绝条件**；实际的 replay protection 由 pending/closed-ledger
+的身份比对实现（上表已验证生效）。本轮未改变该语义，以免与 Python 参考实现产生分歧。
 
 ## 5. 测试命令与结果
 
 ```bash
-cd zig && zig build test --summary all          # 20/20 通过（root 与非 root 各跑一遍）
-PYTHONPATH=python python3 -m pytest tests/zig_equivalence -q   # 11 passed
-python3 scripts/soak_ipc.py --requests 100000   # 100,000 / 0 失败 / 稳态 0.02 kB/req
-python3 scripts/soak_ipc.py --requests 20000 --concurrency 8 --mutate-every 100  # 0 失败
-python3 scripts/soak_ipc.py --duration-seconds 43200 --sample-interval 300 \
-    --concurrency 2 --mutate-every 500          # 12h（运行中）
-python3 scripts/run_all_checks.py               # Source Gates（CI 全绿）
-python3 scripts/build_canonical_manifest.py --check   # 干净检出通过
-python3 scripts/verify_package_sums.py          # 400 项通过（干净检出）
+cd zig && zig build test --summary all                     # 27/27 通过
+python3 -m pytest tests/test_native_payload_manifest.py -q # 32 passed, 8 subtests
+python3 scripts/rx_boundaries.py --binary <asset runtime> --restart-cycles 50   # 5/5 场景通过
+python3 scripts/soak_ipc.py --requests 100000 --mutate-every 500 --big-every 500 # 0 失败
+python3 scripts/soak_ipc.py --requests 8000 --concurrency {8,16,32} --mutate-every 200 --big-every 200
+python3 scripts/soak_ipc.py --duration-seconds 3600 --concurrency 8 \
+    --mutate-every 1000 --big-every 1000 --sample-interval 30   # completed=true
+python3 scripts/build_canonical_manifest.py --check         # 149 files / 3 targets
+python3 scripts/verify_package_sums.py                      # 干净检出通过
+python3 scripts/verify_xray_integration.py                  # native/bundle/source 无漂移
 ```
 
-> 修正记录：单测里「恢复失败必须上报」原先靠 `chmod 0500` 注入，root 的 DAC override 会绕过，
-> 导致本地通过、root 容器失败。已改为用目录占据 state 文件路径（任何 uid 都返回 EISDIR），
-> 断言不变（1 条 unresolved、intent 保留、栅栏不放行）。
-
-## 6. CI 实跑（提交 `ce55850`）
+## 6. CI 实跑（受验证提交 `f4b7f4a`）
 
 | 工作流 | 结果 | 链接 |
 | --- | --- | --- |
-| Source Gates | success | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49397535360 |
-| PID1 Systemd | success（172 PASS / 0 FAIL，debian12 + ubuntu24.04） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49397535354 |
-| Zig Native | success（build+test ×2、qemu smoke aarch64/armv7、systemd PID1 smoke ×2、体积门禁） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49397535527 |
+| Source Gates | success | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49534179289 |
+| PID1 Systemd | success | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49534179165 |
+| Zig Native | success（8/8 job） | https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49534178985 |
 
-## 7. 未完成/限制（如实记录）
+Zig Native 明细：
+* `build+test (debian-12)` / `build+test (ubuntu-24.04)`：Debug+ReleaseSafe 构建、27 单测、
+  Python↔Zig 等价性、**native payload 负向测试**、**RX-FINAL-06 边界 fixture（含 50 次启停）**、
+  三架构交叉编译与体积门禁。
+* `PID1 install (debian12)` / `(ubuntu2404)`：**85 PASS / 0 FAIL**，真实 systemd PID1，
+  安装→升级→切 Python→提交后失败注入回退→双篡改拒绝→切回 Zig→普通卸载→重装→purge。
+* `qemu install+ipc (aarch64)` / `(armv7)`：从**同一候选 bundle**经正式 bootstrap 装到 DESTDIR，
+  断言实现记录（target/buildCommit/sourceSha256）与 drop-in 生产参数，再以 arm 二进制跑业务 IPC
+  闭环（`ipc-closed-loop-ok`）。
+* `systemd PID1 smoke (debian-12/ubuntu-24.04)`：native runtime 作为 systemd 单元启动、
+  出 socket、正常停止。
 
-- **12 小时 soak 未跑完**：已按 43,200 s、300 s 采样、2 并发启动并在会话期内持续运行，
-  报告给出运行中的 RSS/线程快照；完成后的完整曲线需在长驻环境继续采集。
-- **本沙箱无法本地复现 QEMU/PID1**（无 qemu-user-static、无 systemd、无 docker），
-  相关证据全部来自上述 CI 实跑，未伪造本地结果。
-- Python→Zig 的端到端切换演练仍未单列（当前生产入口按设计保持 Python）。
+## 7. 未完成 / 限制（如实记录）
+
+* QEMU 证据是 **aarch64/armv7 用户态 + DESTDIR 安装**，不是真实 ARM 内核的完整 systemd 生命周期，
+  也不是 OpenWrt procd；不据此宣称 ARM 生产就绪。
+* 本沙箱无 docker/systemd/qemu，PID1 与 QEMU 结论全部来自上述 GitHub Actions 实跑；未伪造本地结果。
+* `health` 每次全量校验审计链，长跑时 p95 随事件数增长（60 分钟 p95 397 ms）；这是已知的
+  正确性优先设计，若要降低需另行设计增量校验，本轮未改。
+* `replay-protection-seconds` 只解析/记录、不构成时间窗拒绝（见 §4），与 Python 参考实现一致。
+* 生产 Apply 仍是完整 Python 执行器；研究用 native `apply` 不进入生产包，也不作为执行入口。
 
 ## 8. 发布隔离
 
-未合并 `main`、未创建 Tag、未发布 Release/资产、未触发下游正式更新。
-分支与 PR 仅用于评审；资格产物（`assets/zig/<triple>/`）是提交内的资格证据，
-不是发布资产。
-
-## 4. 12 小时 soak 状态：deferred by user（不是通过，也不是完成）
-
-- 2026-12-15T07:16:28Z：按用户明确要求**停止**正在运行的 12 小时 soak 进程（`scripts/soak_ipc.py`,
-  `--duration-seconds 43200 --concurrency 4 --sample-interval 300`，本地 14:00 启动），
-  **不再重启**，也**不删除、不放宽该门禁**。
-- 该运行**没有** `completed:true`，采样未落盘（工具只在结束时写一次 report），因此
-  **不产生任何可引用的 12 小时结论**，既不计入“通过”，也不以“运行中”计入验收。
-- 结论：RX-H 的 12 小时 soak 是**被用户推迟的未完成硬门禁**，在本轮保持 BLOCKED，
-  除非用户另行明确豁免。
+未合并 `main`、未直接 push `main`、未 force push、未 auto-merge、未打 Tag、未发布 Release/资产、
+未触发下游同步或生产部署。分支与 PR 仅供评审，停在 ready-to-merge。
