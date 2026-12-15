@@ -191,16 +191,13 @@ ipc_closed_loop() {
 import json, socket, sys, time
 path = sys.argv[1]
 
-def call(method, body=None, decisionId=None, capability=None):
+def call(method, body=None):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(10)
     try:
         s.connect(path)
         req = {'schemaVersion': 3, 'requestId': method, 'method': method}
-        if decisionId is not None:
-            body = {'decisionId': decisionId, 'capability': capability or 'route',
-                    'modelGeneration': 7, 'createdAtEpochSeconds': 1700000000}
-        if body:
+        if body is not None:
             req['body'] = body
         s.sendall((json.dumps(req) + '\n').encode())
         buf = b''
@@ -218,14 +215,14 @@ for method in ('health', 'config', 'diagnose', 'metrics'):
     r = call(method)
     assert r.get('ok') is True, (method, r)
 did = 'zig-install-e2e-' + str(time.time_ns())
-r = call('register', decisionId=did, capability='route',
-         modelGeneration=7, createdAtEpochSeconds=1700000000)
+r = call('register', {'decisionId': did, 'capability': 'route',
+                      'modelGeneration': 7, 'createdAtEpochSeconds': 1700000000})
 assert r.get('ok') is True and r['result']['result']['status'] in ('registered', 'idempotent'), r
-r = call('rootResult', decisionId=did, result={'status': 'applied', 'detail': {'a': 1}})
+r = call('rootResult', {'decisionId': did, 'result': {'status': 'applied', 'detail': {'a': 1}}})
 assert r.get('ok') is True, r
-r = call('feedback', decisionId=did, outcome='success')
+r = call('feedback', {'decisionId': did, 'outcome': 'success'})
 assert r.get('ok') is True and r['result']['result'].get('accepted') is True, r
-r = call('inspect', decisionId=did)
+r = call('inspect', {'decisionId': did})
 assert r.get('ok') is True, r
 print('ipc-closed-loop-ok')
 PY
