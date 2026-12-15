@@ -167,7 +167,7 @@ def call(method, **body):
 for method in ('health', 'config', 'diagnose', 'metrics'):
     r = call(method)
     assert r.get('ok') is True, (method, r)
-did = 'zig-install-e2e-1'
+did = 'zig-install-e2e-' + str(__import__('time').time_ns())
 r = call('register', decisionId=did, capability='route',
          modelGeneration=7, createdAtEpochSeconds=1700000000)
 assert r.get('ok') is True and r['result']['result']['status'] in ('registered', 'idempotent'), r

@@ -6,8 +6,10 @@ methods plus a full register -> rootResult -> feedback -> inspect decision
 cycle. Exits non-zero on any error envelope or malformed response.
 """
 import json
+import os
 import socket
 import sys
+import time
 
 
 def call(path, method, **body):
@@ -39,7 +41,7 @@ def main(path):
         reply = call(path, method)
         if reply.get("ok") is not True:
             raise SystemExit(f"{method}: {reply}")
-    decision = "arch-e2e-1"
+    decision = f"arch-e2e-{os.getpid()}-{time.time_ns()}"
     reply = call(path, "register", decisionId=decision, capability="route",
                  modelGeneration=7, createdAtEpochSeconds=1700000000)
     status = (reply.get("result") or {}).get("result", {}).get("status")
