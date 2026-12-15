@@ -121,3 +121,13 @@ python3 scripts/verify_package_sums.py          # 400 项通过（干净检出�
 未合并 `main`、未创建 Tag、未发布 Release/资产、未触发下游正式更新。
 分支与 PR 仅用于评审；资格产物（`assets/zig/<triple>/`）是提交内的资格证据，
 不是发布资产。
+
+## 4. 12 小时 soak 状态：deferred by user（不是通过，也不是完成）
+
+- 2026-12-15T07:16:28Z：按用户明确要求**停止**正在运行的 12 小时 soak 进程（`scripts/soak_ipc.py`,
+  `--duration-seconds 43200 --concurrency 4 --sample-interval 300`，本地 14:00 启动），
+  **不再重启**，也**不删除、不放宽该门禁**。
+- 该运行**没有** `completed:true`，采样未落盘（工具只在结束时写一次 report），因此
+  **不产生任何可引用的 12 小时结论**，既不计入“通过”，也不以“运行中”计入验收。
+- 结论：RX-H 的 12 小时 soak 是**被用户推迟的未完成硬门禁**，在本轮保持 BLOCKED，
+  除非用户另行明确豁免。
