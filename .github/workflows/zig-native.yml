@@ -188,7 +188,7 @@ jobs:
       - name: Real install + business IPC under QEMU (${{ matrix.arch }})
         run: |
           docker run --rm --platform "${{ matrix.platform }}" \
-            -v "$PWD:/repo:ro" -v /tmp/zigdist:/dist:ro "${{ matrix.image }}" sh -eu -c '
+            -v "$PWD:/repo:ro" -v /tmp/zigdist:/dist:ro "${{ matrix.image }}" sh -eux -c '
               command -v python3 >/dev/null 2>&1 || {
                 apt-get update -qq
                 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3
@@ -197,6 +197,8 @@ jobs:
               export RILL_AGENT_EXPECT_BUILD_COMMIT=${{ github.sha }}
               DESTDIR=/tmp/root \
                 bash /repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh --impl zig
+              ls -l /tmp/root/opt/rill-xray-agent/bin/native/
+              cat /tmp/root/etc/rill-xray-agent/implementation.json
               test -x /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime
               grep -q '"implementation": "zig"' /tmp/root/etc/rill-xray-agent/implementation.json
               grep -q '"target": "${{ matrix.target }}"' /tmp/root/etc/rill-xray-agent/implementation.json
