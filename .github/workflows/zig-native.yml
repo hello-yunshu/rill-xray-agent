@@ -200,9 +200,11 @@ jobs:
               ls -l /tmp/root/opt/rill-xray-agent/bin/native/
               cat /tmp/root/etc/rill-xray-agent/implementation.json
               test -x /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime
-              grep -q '"implementation": "zig"' /tmp/root/etc/rill-xray-agent/implementation.json
-              grep -q '"target": "${{ matrix.target }}"' /tmp/root/etc/rill-xray-agent/implementation.json
-              grep -q '"buildCommit": "${{ github.sha }}"' /tmp/root/etc/rill-xray-agent/implementation.json
+              # The whole script is single quoted, so the patterns must use
+              # double quotes: an inner single quote would end the script.
+              grep -qF "\"implementation\": \"zig\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qF "\"target\": \"${{ matrix.target }}\"" /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -qF "\"buildCommit\": \"${{ github.sha }}\"" /tmp/root/etc/rill-xray-agent/implementation.json
               echo "native payload recorded: ${{ matrix.target }}"
               mkdir -p /run/rill-xray-agent /tmp/state /tmp/txn
               /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime \
