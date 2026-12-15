@@ -24,7 +24,11 @@ if [[ "$ZIG_VERSION" != "$ZIG_VERSION_EXPECTED" ]]; then
   echo "error: zig $ZIG_VERSION found, $ZIG_VERSION_EXPECTED required" >&2
   exit 1
 fi
-OUT="$ROOT/integrations/xray_bash_onekey/assets/zig"
+OUT="${OUT_DIR:-$ROOT/integrations/xray_bash_onekey/assets/zig}"
+# Commit the payload was built from. CI sets this to the workflow's SHA so the
+# installer can prove the distribution it installs was built from this commit;
+# a local rebuild leaves it empty (a commit cannot contain its own hash).
+BUILD_COMMIT="${BUILD_COMMIT:-}"
 
 # target | cpu ("" = Zig default/baseline)
 TARGETS=(
@@ -55,7 +59,7 @@ for entry in "${TARGETS[@]}"; do
       rill-xray-agent-runtime | sort -k2 > ../SHA256SUMS
   )
 
-  ZIG_VERSION="$ZIG_VERSION" TARGET="$target" CPU="$cpu" DEST="$dest" \
+  ZIG_VERSION="$ZIG_VERSION" TARGET="$target" CPU="$cpu" DEST="$dest" BUILD_COMMIT="$BUILD_COMMIT" \
     python3 - <<'PY'
 import hashlib, json, os
 from pathlib import Path
@@ -74,6 +78,7 @@ manifest = {
     'zigVersion': os.environ['ZIG_VERSION'],
     'optimize': 'ReleaseSafe',
     'linkage': 'static',
+    'buildCommit': os.environ.get('BUILD_COMMIT') or '',
     'files': files,
 }
 (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

@@ -25,6 +25,23 @@ pub const Platform = struct {
     supported: bool,
 };
 
+/// Host libc, detected from the running root filesystem. The agent itself is a
+/// static musl binary, so `builtin.abi` describes the BUILD, not the host: a
+/// glibc host must not be reported as musl just because the agent was built
+/// against musl.
+fn hostLibc() []const u8 {
+    if (fs.exists("/lib/ld-musl-x86_64.so.1") or fs.exists("/lib/ld-musl-aarch64.so.1") or fs.exists("/lib/ld-musl-armhf.so.1")) return "musl";
+    if (fs.exists("/lib64/ld-linux-x86-64.so.2") or
+        fs.exists("/lib/x86_64-linux-gnu/libc.so.6") or
+        fs.exists("/lib/aarch64-linux-gnu/libc.so.6") or
+        fs.exists("/lib/arm-linux-gnueabihf/libc.so.6")) return "gnu";
+    const builtin = @import("builtin");
+    return switch (builtin.abi) {
+        .musl, .musleabi, .musleabihf => "musl",
+        else => "gnu",
+    };
+}
+
 pub fn detectPlatform() Platform {
     const builtin = @import("builtin");
     const os_name: []const u8 = switch (builtin.os.tag) {
@@ -37,11 +54,7 @@ pub fn detectPlatform() Platform {
         .arm => "armv7",
         else => @tagName(builtin.cpu.arch),
     };
-    const libc: []const u8 = switch (builtin.abi) {
-        .musl, .musleabi, .musleabihf => "musl",
-        else => "gnu",
-    };
-    return .{ .os = os_name, .arch = arch, .libc = libc, .supported = builtin.os.tag == .linux };
+    return .{ .os = os_name, .arch = arch, .libc = hostLibc(), .supported = builtin.os.tag == .linux };
 }
 
 pub const Inspect = struct {
@@ -72,6 +85,30 @@ pub fn inspect(alloc: Allocator, root: []const u8) !Inspect {
         };
     }
 
+    // Shared lifecycle lock + ancestor checks (RX-F). The Python manager takes
+    // `.lifecycle.lock` (LOCK_EX) for every install/rollback/switch, so taking
+    // it shared here guarantees the state.json and the binary we hash belong to
+    // the same installed generation instead of a half-switched tree. A missing
+    // lock file (nothing installed yet / not yet created) degrades to "no
+    // lock", exactly like Python's shared lock path.
+    const lock_path = try std.fmt.allocPrint(alloc, "{s}/.lifecycle.lock", .{root});
+    var lifecycle_lock: ?fs.FileLock = fs.FileLock.acquireShared(lock_path) catch null;
+    defer if (lifecycle_lock) |*l| l.release();
+    // Symlinked ancestors would make every later check meaningless: O_NOFOLLOW
+    // only constrains the final path component.
+    if (!ancestorsAreDirectories(root)) {
+        return .{
+            .supported = true,
+            .available = false,
+            .reason = "unsafe-path",
+            .version = null,
+            .target_os = platform.os,
+            .target_arch = platform.arch,
+            .target_libc = platform.libc,
+            .api_version = SUPPORTED_API_VERSION,
+        };
+    }
+
     const pending = try hasPendingTransaction(alloc, root);
     const state = try readState(alloc, root);
     var out = Inspect{
@@ -90,6 +127,29 @@ pub fn inspect(alloc: Allocator, root: []const u8) !Inspect {
     }
     const version = if (state) |s| util.getStr(s, "version") else null;
     if (version) |v| {
+        if (state) |s| {
+            // The recorded install identity must describe THIS host. A record
+            // for another architecture/libc is not "unknown", it is a
+            // mismatch and must not be reported as available.
+            if (util.getStr(s, "targetArch")) |a| {
+                if (!util.eql(a, platform.arch)) {
+                    out.reason = "platform-mismatch";
+                    return out;
+                }
+            }
+            if (util.getStr(s, "targetLibc")) |l| {
+                if (!util.eql(l, platform.libc)) {
+                    out.reason = "platform-mismatch";
+                    return out;
+                }
+            }
+            if (util.getStr(s, "targetOs")) |o| {
+                if (!util.eql(o, platform.os)) {
+                    out.reason = "platform-mismatch";
+                    return out;
+                }
+            }
+        }
         if (v.len > 0) {
             const record = if (state) |s| util.get(s, "currentRecord") else null;
             if (record != null and try verifiedFile(alloc, root, "current/rill-runtime", record.?)) {
@@ -119,21 +179,39 @@ fn hasPendingTransaction(alloc: Allocator, root: []const u8) !bool {
     return false;
 }
 
+/// Every ancestor of `path` must be a real directory (no symlink components).
+/// Python's `reject_ancestor_symlinks` applies the same rule to the RillML
+/// root; without it a symlinked ancestor can redirect the whole verification.
+fn ancestorsAreDirectories(path: []const u8) bool {
+    if (path.len == 0) return false;
+    var i: usize = 1;
+    while (i <= path.len) : (i += 1) {
+        if (i != path.len and path[i] != '/') continue;
+        const part = path[0..i];
+        const st = fs.statNoFollow(part) catch return false;
+        if (!std.os.linux.S.ISDIR(st.mode)) return false;
+    }
+    return true;
+}
+
 /// Safe state.json read: a symlinked, non-regular, group/world-writable or
-/// (when running as root) foreign-owned state file is treated as absent.
+/// (when running as root) foreign-owned state file is treated as absent. The
+/// type check and the parse read the SAME descriptor, so the file cannot be
+/// swapped between the check and the read.
 fn readState(alloc: Allocator, root: []const u8) !?util.Value {
     const state_path = try std.fmt.allocPrint(alloc, "{s}/state.json", .{root});
-    const st = fs.statTry(state_path) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    } orelse return null;
-    if (!std.os.linux.S.ISREG(st.mode)) return null;
-    if (st.mode & 0o022 != 0) return null;
-    if (std.os.linux.geteuid() == 0 and st.uid != 0) return null;
-    var parsed = fs.readJsonStrict(alloc, state_path) catch |err| switch (err) {
+    const f = fs.openReadNoFollow(state_path) catch |err| switch (err) {
         error.FileNotFound => return null,
         else => return err,
     };
+    defer f.close();
+    const st = fs.fdStat(f) catch return null;
+    if (!std.os.linux.S.ISREG(st.mode)) return null;
+    if (st.mode & 0o022 != 0) return null;
+    if (std.os.linux.geteuid() == 0 and st.uid != 0) return null;
+    const data = f.readToEndAlloc(alloc, 4 * 1024 * 1024) catch return null;
+    defer alloc.free(data);
+    var parsed = util.parse(alloc, data) catch return null;
     defer parsed.deinit();
     if (!util.isObj(parsed.value)) return null;
     return try util.clone(alloc, parsed.value);
@@ -144,17 +222,28 @@ fn readState(alloc: Allocator, root: []const u8) !?util.Value {
 pub fn verifiedFile(alloc: Allocator, root: []const u8, rel: []const u8, record: util.Value) !bool {
     if (!util.isObj(record)) return false;
     const root_st = (fs.statTry(root) catch return false) orelse return false;
-    if (std.os.linux.S.ISLNK(root_st.mode)) return false;
+    if (!std.os.linux.S.ISDIR(root_st.mode) or root_st.mode & 0o022 != 0) return false;
+    if (std.os.linux.geteuid() == 0 and root_st.uid != 0) return false;
     const path = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, rel });
-    const st = (fs.statTry(path) catch return false) orelse return false;
-    if (std.os.linux.S.ISLNK(st.mode) or !std.os.linux.S.ISREG(st.mode)) return false;
+    // The binary's own directory must be a real directory: O_NOFOLLOW on the
+    // file does not protect against a symlinked `current` directory.
+    const parent = std.fs.path.dirname(path) orelse return false;
+    const parent_st = (fs.statTry(parent) catch return false) orelse return false;
+    if (!std.os.linux.S.ISDIR(parent_st.mode)) return false;
+    // Type, size and digest are all taken from ONE descriptor: a rename or
+    // symlink swap cannot present a different file to the hash than to the
+    // checks.
+    const f = fs.openReadNoFollow(path) catch return false;
+    defer f.close();
+    const st = fs.fdStat(f) catch return false;
+    if (!std.os.linux.S.ISREG(st.mode)) return false;
     if (st.mode & 0o111 == 0) return false;
     if (st.mode & 0o022 != 0) return false;
     const want_size = util.getInt(record, "size") orelse return false;
     if (want_size < 0 or st.size != @as(u64, @intCast(want_size))) return false;
     const want = util.getStr(record, "sha256") orelse return false;
     if (want.len != 64 or !isLowerHex(want)) return false;
-    const got = fs.fileSha256NoFollow(path) catch return false;
+    const got = fs.fdSha256(f) catch return false;
     return util.eql(&got, want);
 }
 

@@ -72,11 +72,65 @@ jobs:
             python3 scripts/check_zig_payload_size.py --dist "/tmp/dist/$target"
           done
 
-  qemu:
-    # RX-10: prove the cross-arch payload actually executes, not just links.
-    name: qemu smoke (${{ matrix.arch }})
+  pid1-install:
+    # RX-A: the REAL installer must select the native Zig runtime by default on
+    # both PID1 distributions, prove the running process is the installed ELF,
+    # serve a real business IPC closed loop, and support Zig->Python->Zig
+    # switching plus a fail-closed rollback on a tampered payload.
+    name: PID1 install (${{ matrix.name }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian12
+            base: debian:12
+            tag: rill-zig-pid1-debian12
+          - name: ubuntu2404
+            base: ubuntu:24.04
+            tag: rill-zig-pid1-ubuntu2404
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build systemd PID1 image
+        run: docker build -t "${{ matrix.tag }}" --build-arg BASE="${{ matrix.base }}" ci/pid1
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+      - name: Build the distribution from THIS commit
+        run: |
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig OUT_DIR=/tmp/zigdist \
+            bash scripts/build_zig_targets.sh
+          python3 -c "import json,sys;m=json.load(open('/tmp/zigdist/x86_64-linux-musl/manifest.json'));assert m['buildCommit'].startswith(sys.argv[1]),m['buildCommit'];print('distribution built from',m['buildCommit'])" "$GITHUB_SHA"
+      - name: Run the real installer + PID1 suite
+        run: |
+          set -euo pipefail
+          docker run -d --name zigpid1 --privileged \
+            --mount "type=bind,src=$PWD,dst=/repo,ro" \
+            --mount "type=bind,src=/tmp/zigdist,dst=/dist,ro" \
+            "${{ matrix.tag }}" /sbin/init
+          trap 'docker rm -f zigpid1 >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if docker exec zigpid1 bash -lc 'test -S /run/systemd/private' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "==> PID1: $(docker exec zigpid1 bash -c 'ps -p 1 -o comm=')"
+          docker exec -e SRC=/repo/integrations/xray_bash_onekey/repository_files \
+            -e ZIG_PAYLOAD=/dist/x86_64-linux-musl \
+            -e EXPECT_COMMIT="$GITHUB_SHA" \
+            zigpid1 bash /repo/qualification/zig-install.sh
+
+  qemu:
+    # RX-10: prove the cross-arch payload is really installed and serves
+    # business IPC, not just that it links and creates a socket.
+    name: qemu install+ipc (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -126,6 +180,39 @@ jobs:
               wait $pid || true
               test -f /tmp/state/runtime-state.json || test -d /tmp/state
               echo "qemu-${{ matrix.arch }}-ok"
+            '
+      - name: Build the installable distribution from THIS commit
+        run: |
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig OUT_DIR=/tmp/zigdist \
+            bash scripts/build_zig_targets.sh
+      - name: Real install + business IPC under QEMU (${{ matrix.arch }})
+        run: |
+          docker run --rm --platform "${{ matrix.platform }}" \
+            -v "$PWD:/repo:ro" -v /tmp/zigdist:/dist:ro "${{ matrix.image }}" sh -eu -c '
+              command -v python3 >/dev/null 2>&1 || {
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3
+              }
+              export RILL_AGENT_ZIG_PAYLOAD=/dist/${{ matrix.target }}
+              export RILL_AGENT_EXPECT_BUILD_COMMIT=${{ github.sha }}
+              DESTDIR=/tmp/root \
+                bash /repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh --impl zig
+              test -x /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime
+              grep -q '"implementation": "zig"' /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -q '"target": "${{ matrix.target }}"' /tmp/root/etc/rill-xray-agent/implementation.json
+              grep -q '"buildCommit": "${{ github.sha }}"' /tmp/root/etc/rill-xray-agent/implementation.json
+              echo "native payload recorded: ${{ matrix.target }}"
+              mkdir -p /run/rill-xray-agent /tmp/state /tmp/txn
+              /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime \
+                --state-root /tmp/state --txn-root /tmp/txn \
+                --socket /run/rill-xray-agent/runtime.sock --allowed-uid 0 &
+              pid=$!
+              for i in $(seq 1 100); do [ -S /run/rill-xray-agent/runtime.sock ] && break; sleep 0.1; done
+              test -S /run/rill-xray-agent/runtime.sock
+              python3 /repo/qualification/zig-ipc-client.py /run/rill-xray-agent/runtime.sock
+              kill -TERM $pid || true
+              wait $pid || true
+              echo "qemu-install-${{ matrix.arch }}-ok"
             '
 
   pid1:

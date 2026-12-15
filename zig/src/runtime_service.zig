@@ -35,11 +35,11 @@ pub const Config = struct {
     socket_path: []const u8 = "/run/rill-xray-agent/runtime.sock",
     max_concurrency: u64 = 32,
     max_completed: i64 = 4096,
-    /// Bound on unresolved registrations and their age. Both are configurable
-    /// (`--max-pending`, `--pending-ttl-seconds`); 0 disables the limit. A
-    /// daemon that never trims `pending` grows without bound because every
-    /// unresolved `register` (and every `diagnose` self-registration) leaves an
-    /// entry behind forever.
+    /// Bound on unresolved registrations. Registration is bounded-admission:
+    /// when the registry is full a NEW identity is rejected with
+    /// `pendingCapacityExhausted`, while existing decisions can still complete.
+    /// `--pending-ttl-seconds` is an observability threshold (stale count in
+    /// metrics/health); entries are never silently evicted (RX-E).
     max_pending: i64 = 4096,
     pending_ttl_seconds: i64 = 24 * 60 * 60,
     ledger_max_entries: i64 = 0,
@@ -112,6 +112,13 @@ pub const RuntimeService = struct {
     /// lifetime (a copy of a stack-local RuntimeState left the WAL pointing at
     /// a dead frame).
     pub fn init(alloc: Allocator, cfg: Config) !*RuntimeService {
+        // Parameter bounds are validated once, at the trust boundary: a
+        // negative or overflowing limit would otherwise disable a safety
+        // bound silently (RX-E).
+        if (cfg.max_pending < 0 or cfg.pending_ttl_seconds < 0) return error.BadConfig;
+        if (cfg.max_completed < 0 or cfg.max_concurrency == 0 or cfg.max_concurrency > ipc.MAX_WORKERS) return error.BadConfig;
+        if (cfg.replay_protection_seconds < 0) return error.BadConfig;
+        if (cfg.ledger_max_entries < 0 or (cfg.ledger_max_bytes orelse 0) < 0) return error.BadConfig;
         try fs.mkdirp(cfg.state_root);
         const self = try alloc.create(RuntimeService);
         const state_path = try joinPath(alloc, cfg.state_root, "runtime-state.json");
@@ -334,10 +341,19 @@ pub const RuntimeService = struct {
         try util.put(&entry, "identity", ident);
         try util.put(&entry, "rootResult", .null);
         try util.putInt(&entry, "registeredAtEpochSeconds", util.nowSeconds());
+        // Bounded admission (RX-E): a full registry rejects NEW identities with
+        // a diagnosable error instead of evicting an unresolved decision. The
+        // idempotency checks above run first, so retrying an already-registered
+        // identity still succeeds at capacity, and root results/feedback for
+        // existing decisions keep working.
+        if (svc.state.max_pending > 0 and pending.count() >= @as(usize, @intCast(svc.state.max_pending))) {
+            ctx.diag.code = "pendingCapacityExhausted";
+            ctx.diag.message = "pending decision registry is full";
+            return error.TxAbort;
+        }
         // The pending map itself lives in the request arena, so its key must
         // too: a process-allocated key here was never freed (one per register).
         try pending.put(svc.reqAlloc(), try svc.reqAlloc().dupe(u8, ctx.decision_id), entry);
-        _ = state_mod.trimPending(pending, @intCast(@max(svc.state.max_pending, 0)), svc.state.pending_ttl_seconds, util.nowSeconds()) catch {};
         return txResult(svc, .{ .string = "registered" });
     }
 
@@ -1168,6 +1184,10 @@ pub const RuntimeService = struct {
         const completed = state_mod.RuntimeState.completedMap(&s);
         var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "pending", @intCast(pending.count()));
+        // Stale (older than --pending-ttl-seconds) unresolved registrations are
+        // reported, never deleted: see state.countStalePending.
+        try util.putInt(&o, "pendingStale", @intCast(state_mod.countStalePending(pending, self.state.pending_ttl_seconds, util.nowSeconds())));
+        try util.putInt(&o, "pendingCapacity", self.state.max_pending);
         try util.putInt(&o, "completed", @intCast(completed.count()));
         const closed = self.state.ledger.count();
         try util.putInt(&o, "closed", closed);

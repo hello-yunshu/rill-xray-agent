@@ -6,11 +6,27 @@ root() { printf '%s%s' "$DESTDIR" "$1"; }
 [[ ${EUID:-$(id -u)} -eq 0 || -n "$DESTDIR" ]] || { echo '需要 root 权限' >&2; exit 77; }
 
 UPGRADE=0
-case "${1:-}" in
-    --upgrade) UPGRADE=1 ;;
-    '') ;;
-    *) echo "用法: $0 [--upgrade]" >&2; exit 64 ;;
-esac
+# Implementation selection (RX-A). The candidate default is the verified native
+# Zig runtime; the complete Python implementation remains available, but only as
+# an EXPLICIT, recorded choice - never as a silent fallback when the native
+# payload is missing, mismatched or corrupt.
+IMPL=${RILL_AGENT_IMPL:-zig}
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --upgrade) UPGRADE=1 ;;
+        --impl) IMPL=${2:?--impl 需要 zig|python}; shift ;;
+        --impl=*) IMPL=${1#*=} ;;
+        -h|--help)
+            echo '用法: rill_xray_agent_install.sh [--upgrade] [--impl zig|python]'
+            exit 0 ;;
+        *) echo "用法: $0 [--upgrade] [--impl zig|python]" >&2; exit 64 ;;
+    esac
+    shift
+done
+if [[ "$IMPL" != zig && "$IMPL" != python ]]; then
+    echo "未知实现: $IMPL（只支持 zig|python）" >&2
+    exit 64
+fi
 
 # An upgrade is only valid for a real deployment. Residual config/state is
 # deliberately insufficient: standalone uninstall may retain those paths.
@@ -78,6 +94,135 @@ done
 for unit in "$SOURCE"/../systemd/*; do
     [[ -f "$unit" ]] && install -m 0644 "$unit" "$STAGE_DIR/etc/systemd/system/$(basename "$unit")"
 done
+
+# ---------------------------------------------------------------- native impl
+# Resolve, verify and stage the native Zig entrypoints. Everything below is
+# fail-closed: a wrong target, a wrong toolchain, a bad digest, a wrong ELF
+# class/machine, a missing binary or an unexpected build commit aborts the
+# install (exit 66) instead of quietly installing something else.
+native_triple() {
+    case "$(uname -m)" in
+        x86_64|amd64) echo x86_64-linux-musl ;;
+        aarch64|arm64) echo aarch64-linux-musl ;;
+        armv7l|armv7|armv8l) echo arm-linux-musleabihf ;;
+        *) echo '' ;;
+    esac
+}
+
+stage_native() {
+    local triple=$1 dest=$2
+    local root=''
+    if [[ -n "${RILL_AGENT_ZIG_PAYLOAD:-}" ]]; then
+        root="$RILL_AGENT_ZIG_PAYLOAD"
+    elif [[ -d "$SOURCE/../assets/zig/$triple" ]]; then
+        root="$SOURCE/../assets/zig/$triple"
+    elif [[ -d "$SOURCE/assets/zig/$triple" ]]; then
+        root="$SOURCE/assets/zig/$triple"
+    fi
+    if [[ -z "$root" ]]; then
+        echo "错误：未找到 $triple 的 Zig 原生载荷（可用 RILL_AGENT_ZIG_PAYLOAD 指定）；如需 Python 实现请显式使用 --impl python" >&2
+        exit 66
+    fi
+    python3 - "$root" "$triple" "$dest" "$STAGE_DIR/etc/rill-xray-agent/implementation.json" "${RILL_AGENT_EXPECT_BUILD_COMMIT:-}" <<'PY'
+import hashlib, json, pathlib, struct, sys
+root = pathlib.Path(sys.argv[1])
+triple = sys.argv[2]
+dest = pathlib.Path(sys.argv[3])
+record_path = pathlib.Path(sys.argv[4])
+expect_commit = sys.argv[5]
+manifest_path = root / 'manifest.json'
+if not manifest_path.is_file():
+    raise SystemExit(f'原生载荷缺少 manifest.json: {manifest_path}')
+manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+if manifest.get('schemaVersion') != 1:
+    raise SystemExit('原生载荷 manifest schema 不受支持')
+if manifest.get('target') != triple:
+    raise SystemExit(f"原生载荷 target 不匹配: {manifest.get('target')} != {triple}")
+if manifest.get('zigVersion') != '0.17.1':
+    raise SystemExit(f"原生载荷工具链不匹配: {manifest.get('zigVersion')}")
+if manifest.get('optimize') != 'ReleaseSafe' or manifest.get('linkage') != 'static':
+    raise SystemExit('原生载荷必须为 ReleaseSafe + static')
+if expect_commit:
+    got = str(manifest.get('buildCommit') or '')
+    if not got.startswith(expect_commit):
+        raise SystemExit(f'原生载荷构建提交 {got!r} 与期望 {expect_commit!r} 不一致')
+ELF = {'x86_64-linux-musl': (2, 62), 'aarch64-linux-musl': (2, 183), 'arm-linux-musleabihf': (1, 40)}
+if triple not in ELF:
+    raise SystemExit(f'不支持的架构契约: {triple}')
+want = ELF[triple]
+dest.mkdir(parents=True, exist_ok=True)
+installed = {}
+RESEARCH_ONLY = {'rill-xray-agent-apply'}  # 生产 Apply 始终是完整 Python 执行器
+for entry in manifest.get('files') or []:
+    name = entry.get('name') or ''
+    if name in RESEARCH_ONLY:
+        continue
+    src = root / 'bin' / name
+    raw = src.read_bytes()
+    if len(raw) != entry.get('bytes'):
+        raise SystemExit(f'{name}: 大小与 manifest 不一致')
+    if hashlib.sha256(raw).hexdigest() != entry.get('sha256'):
+        raise SystemExit(f'{name}: SHA-256 与 manifest 不一致')
+    if raw[:4] != b'\x7fELF':
+        raise SystemExit(f'{name}: 不是 ELF')
+    cls, machine = raw[4], struct.unpack_from('<H', raw, 18)[0]
+    if (cls, machine) != want:
+        raise SystemExit(f'{name}: ELF class/machine {cls}/{machine} 与 {triple} 不一致')
+    if machine == 40:
+        flags = struct.unpack_from('<I', raw, 36)[0]
+        if not flags & 0x400:
+            raise SystemExit(f'{name}: ARM 产物不是 hard-float ABI')
+    (dest / name).write_bytes(raw)
+    (dest / name).chmod(0o755)
+    installed[name] = {'sha256': entry['sha256'], 'bytes': entry['bytes']}
+for required in ('rill-xray-agent-runtime', 'rill-xray-agent-agent',
+                 'rill-xray-agent-auto-evaluate', 'rill-xray-agent-root-policy'):
+    if required not in installed:
+        raise SystemExit(f'原生载荷缺少 {required}')
+record = {
+    'schemaVersion': 1,
+    'implementation': 'zig',
+    'target': triple,
+    'cpu': manifest.get('cpu'),
+    'libc': 'musl',
+    'zigVersion': manifest.get('zigVersion'),
+    'optimize': manifest.get('optimize'),
+    'linkage': manifest.get('linkage'),
+    'buildCommit': manifest.get('buildCommit'),
+    'files': installed,
+}
+record_path.write_text(json.dumps(record, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+print(f'原生实现已校验并暂存: {triple} ({len(installed)} 个入口)')
+PY
+}
+
+NATIVE_TRIPLE=$(native_triple)
+UNIT_DROPINS=("rill-xray-agent-runtime.service" "rill-xray-agent-agent.service" "rill-xray-agent-auto-evaluate.service")
+for unit in "${UNIT_DROPINS[@]}"; do
+    rm -rf "$STAGE_DIR/etc/systemd/system/$unit.d"
+done
+if [[ "$IMPL" == zig ]]; then
+    if [[ -z "$NATIVE_TRIPLE" ]]; then
+        echo '错误：当前架构不在 Zig 支持契约内；如需 Python 实现请显式使用 --impl python' >&2
+        exit 66
+    fi
+    stage_native "$NATIVE_TRIPLE" "$STAGE_DIR/opt/rill-xray-agent/bin/native"
+    for spec in "rill-xray-agent-runtime.service:rill-xray-agent-runtime" \
+                "rill-xray-agent-agent.service:rill-xray-agent-agent" \
+                "rill-xray-agent-auto-evaluate.service:rill-xray-agent-auto-evaluate"; do
+        unit=${spec%%:*}; exe=${spec#*:}
+        install -d -m 0755 "$STAGE_DIR/etc/systemd/system/$unit.d"
+        printf '[Service]\n# Native implementation selected and recorded by the installer.\nExecStart=\nExecStart=/opt/rill-xray-agent/bin/native/%s\n' "$exe" \
+            > "$STAGE_DIR/etc/systemd/system/$unit.d/10-implementation.conf"
+    done
+else
+    python3 - "$STAGE_DIR/etc/rill-xray-agent/implementation.json" <<'PY'
+import json, pathlib, sys
+record = {'schemaVersion': 1, 'implementation': 'python', 'explicit': True,
+          'reason': 'operator selected the complete Python implementation'}
+pathlib.Path(sys.argv[1]).write_text(json.dumps(record, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+PY
+fi
 [[ -f "$STAGE_DIR/etc/rill-xray-agent/config.json" ]] || install -m 0640 "$STAGE_DIR/opt/rill-xray-agent/config/default.json" "$STAGE_DIR/etc/rill-xray-agent/config.json"
 python3 - "$STAGE_DIR" <<'PY'
 import ast, pathlib, stat, subprocess, sys
@@ -94,7 +239,7 @@ for p in (root/'opt/rill-xray-agent').rglob('*.py'):
  ast.parse(p.read_text(encoding='utf-8'),filename=str(p))
 PY
 DESTDIR="$STAGE_DIR" bash "$STAGE_DIR/etc/rill-xray-agent/scripts/rill_xray_agent_verify.sh"
-MANAGED_PATHS=(/opt/rill-xray-agent/PROVENANCE /opt/rill-xray-agent/bin /opt/rill-xray-agent/config /opt/rill-xray-agent/python /opt/rill-xray-agent/share /opt/rill-xray-agent/systemd /etc/rill-xray-agent/scripts/rill_xray_agent_manager.sh /etc/rill-xray-agent/scripts/rill_xray_agent_observe.py /etc/rill-xray-agent/scripts/rill_xray_agent_install.sh /etc/rill-xray-agent/scripts/rill_xray_agent_verify.sh /etc/rill-xray-agent/scripts/rill_xray_agent_uninstall.sh /etc/rill-xray-agent/scripts/rill_xray_agent_bootstrap.sh)
+MANAGED_PATHS=(/opt/rill-xray-agent/PROVENANCE /opt/rill-xray-agent/bin /opt/rill-xray-agent/config /opt/rill-xray-agent/python /opt/rill-xray-agent/share /opt/rill-xray-agent/systemd /etc/rill-xray-agent/scripts/rill_xray_agent_manager.sh /etc/rill-xray-agent/scripts/rill_xray_agent_observe.py /etc/rill-xray-agent/scripts/rill_xray_agent_install.sh /etc/rill-xray-agent/scripts/rill_xray_agent_verify.sh /etc/rill-xray-agent/scripts/rill_xray_agent_uninstall.sh /etc/rill-xray-agent/scripts/rill_xray_agent_bootstrap.sh /etc/rill-xray-agent/implementation.json /etc/systemd/system/rill-xray-agent-runtime.service.d /etc/systemd/system/rill-xray-agent-agent.service.d /etc/systemd/system/rill-xray-agent-auto-evaluate.service.d)
 for unit in "$SOURCE"/../systemd/*; do [[ -f "$unit" ]] && MANAGED_PATHS+=("/etc/systemd/system/$(basename "$unit")"); done
 
 restore_upgrade() {
@@ -170,6 +315,18 @@ find "$(root /opt/rill-xray-agent)" -depth -type d -name __pycache__ -exec rm -r
 for unit in "$SOURCE"/../systemd/*; do
     install -m 0644 "$STAGE_DIR/etc/systemd/system/$(basename "$unit")" "$(root "/etc/systemd/system/$(basename "$unit")")"
 done
+# Implementation drop-ins are owned by the installer: replace whatever a
+# previous install left behind so a zig<->python switch cannot keep a stale
+# ExecStart override.
+for unit in "${UNIT_DROPINS[@]}"; do
+    rm -rf "$(root "/etc/systemd/system/$unit.d")"
+    if [[ -d "$STAGE_DIR/etc/systemd/system/$unit.d" ]]; then
+        install -d -m 0755 "$(root "/etc/systemd/system/$unit.d")"
+        install -m 0644 "$STAGE_DIR/etc/systemd/system/$unit.d/10-implementation.conf" \
+            "$(root "/etc/systemd/system/$unit.d/10-implementation.conf")"
+    fi
+done
+install -m 0644 "$STAGE_DIR/etc/rill-xray-agent/implementation.json" "$(root /etc/rill-xray-agent/implementation.json)"
 [[ -f "$(root /etc/rill-xray-agent/config.json)" ]] || install -m 0640 "$SOURCE/../rill_payload/config/default.json" "$(root /etc/rill-xray-agent/config.json)"
 
 if [[ -n "$DESTDIR" ]]; then

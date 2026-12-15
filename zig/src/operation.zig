@@ -49,6 +49,18 @@ fn fault(name: []const u8) !void {
     }
 }
 
+fn intentIdFromName(name: []const u8) ?[]const u8 {
+    if (!util.startsWith(name, "op-") or !util.endsWith(name, ".intent.json")) return null;
+    return name["op-".len .. name.len - ".intent.json".len];
+}
+
+fn isLowerHex(s: []const u8) bool {
+    for (s) |c| {
+        if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return false;
+    }
+    return true;
+}
+
 pub const OperationLog = struct {
     alloc: Allocator,
     root: []const u8,
@@ -137,8 +149,13 @@ pub const OperationLog = struct {
 
         var event: ?util.Value = null;
         if (self.audit) |a| {
+            // Build only: the durable reservation is written AFTER the WAL
+            // intent exists. A crash in between used to leave an audit intent
+            // with no business intent behind it, which reconciliation would
+            // then commit as a real operation (a false audit record).
             const ev = try a.buildEvent(event_type, actor_type, actor_id, event_details, now);
-            _ = try a.reserve(ev);
+            const line_len = (try util.canonicalAlloc(util.scratch(), ev)).len + 1;
+            if (!try a.hasCapacity(line_len)) return OpError.OperationError;
             event = ev;
         }
         var intent = util.objAlloc(util.scratch());
@@ -159,7 +176,16 @@ pub const OperationLog = struct {
         fs.writeJson(self.alloc, ipath, intent, 0o600) catch return OpError.Io;
         try fs.fsyncDir(self.root);
         try fault(FAULT_INTENT);
+        if (event) |ev| {
+            // Durable audit reservation, now that the business intent exists and
+            // can authorise it during recovery.
+            if (self.audit) |a| a.reserve(ev) catch return OpError.OperationError;
+        }
         fs.writeJson(self.alloc, state_path, state, 0o600) catch return OpError.Io;
+        // The committed bytes are the state identity recovery reasons about:
+        // verify them instead of trusting the writer.
+        const applied_sha = try stateSha(state_path);
+        if (!util.eql(&applied_sha, &post_sha)) return OpError.OperationError;
         try fs.fsyncDir(fs.dirname(state_path));
         try fault(FAULT_STATE);
         try self.healLedger(pending_ledger);
@@ -273,23 +299,26 @@ pub const OperationLog = struct {
     }
 
     fn unresolvedEntry(self: *OperationLog, intent_name: []const u8, err: anyerror) !util.Value {
-        _ = self;
-        var o = util.objAlloc(util.scratch());
+        // Owned allocations only: the report is long-lived (stored on the
+        // service and read by health), so it must not point into a request
+        // arena or into the recovery-local arena that is freed on return.
+        var o = util.objAlloc(self.alloc);
         const op_id = if (util.startsWith(intent_name, "op-") and util.endsWith(intent_name, ".intent.json"))
             intent_name["op-".len .. intent_name.len - ".intent.json".len]
         else
             intent_name;
-        try util.putStr(&o, "operationId", op_id);
-        try util.putStr(&o, "reason", @errorName(err));
+        try util.putStr(&o, "operationId", try self.alloc.dupe(u8, op_id));
+        try util.putStr(&o, "reason", try self.alloc.dupe(u8, @errorName(err)));
         return o;
     }
 
     fn intentsStrict(self: *OperationLog, alloc: Allocator) !std.array_list.Managed([]const u8) {
         var out = std.array_list.Managed([]const u8).init(alloc);
-        // A WAL directory that does not exist yet has no intents; anything
-        // that is present but unreadable must surface as an error.
+        // Only a genuinely absent directory means "no intents". A path that is
+        // present but is not a directory (NotDir), unreadable or failing with
+        // an I/O error must block: "cannot enumerate" is not "nothing to do".
         const names = fs.listNamesStrict(alloc, self.root) catch |err| switch (err) {
-            error.FileNotFound, error.NotDir => return out,
+            error.FileNotFound => return out,
             else => return err,
         };
         // The name strings are handed to the caller; only the array of slices
@@ -321,13 +350,38 @@ pub const OperationLog = struct {
         const pre_sha = util.getStr(intent, "preStateSha256") orelse return OpError.OperationError;
         const post_sha = util.getStr(intent, "postStateSha256") orelse return OpError.OperationError;
         const kind = util.getStr(intent, "kind") orelse "unknown";
+        // ---- intent identity (RX-D) -------------------------------------
+        // An intent is untrusted JSON: its schema, id, state path and hashes
+        // must all agree with the file it was read from and with the state
+        // root, or recovery refuses to touch anything.
+        if ((util.getInt(intent, "schemaVersion") orelse 0) != 1) return OpError.OperationError;
+        const name_id = intentIdFromName(intent_name) orelse return OpError.OperationError;
+        if (!util.eql(op_id, name_id)) return OpError.OperationError;
+        if (pre_sha.len != 64 or post_sha.len != 64) return OpError.OperationError;
+        if (!isLowerHex(pre_sha) or !isLowerHex(post_sha)) return OpError.OperationError;
+        if (!self.statePathAllowed(state_path)) return OpError.OperationError;
         const mutations = util.get(intent, "ledgerMutations") orelse util.arrAlloc(util.scratch());
+        try self.validateLedgerMutations(mutations);
+        const post_state = util.get(intent, "postState");
+        if (post_state) |ps| {
+            // postState is the operation's own durable payload: its canonical
+            // bytes must reproduce the declared digest.
+            const want = try self.dictSha(ps);
+            if (!util.eql(&want, post_sha)) return OpError.OperationError;
+        }
+        const event = util.get(intent, "auditEvent");
+        if (event) |ev| {
+            if (ev != .null) {
+                if (self.audit) |a| {
+                    _ = a.validateEvent(ev) catch return OpError.OperationError;
+                } else return OpError.OperationError;
+            }
+        }
         const has_ledger = switch (mutations) {
             .array => |a| a.items.len > 0,
             else => false,
         };
         const actual = try stateSha(state_path);
-        const event = util.get(intent, "auditEvent");
         var audit_written = false;
         if (event) |ev| {
             if (self.audit) |a| {
@@ -339,31 +393,27 @@ pub const OperationLog = struct {
         const ledger_ok = try self.ledgerAppliedStrict(mutations);
 
         if (terminal_exists) {
-            // Already terminal: close any state/ledger/audit gap, then drop the
-            // intent. A failure here keeps the intent for the next pass.
-            if (!util.eql(&actual, post_sha)) {
-                const ps = util.get(intent, "postState") orelse return OpError.OperationError;
-                try fs.writeJson(self.alloc, state_path, ps, 0o600);
-            }
+            // A terminal record finalises a transaction whose state was
+            // applied. It is NOT permission to overwrite a state file that a
+            // later transaction already replaced: anything but postState here
+            // keeps the intent and stays recovery-required.
+            if (!util.eql(&actual, post_sha)) return OpError.Unresolved;
             try self.healLedger(mutations);
             if (event) |ev| {
                 if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
             try self.removeIntent(ipath);
-            try report.recovered.append(op_id);
+            try report.recovered.append(try self.alloc.dupe(u8, op_id));
             return;
         }
         if (has_ledger and ledger_ok) {
             // A ledger side effect already exists: complete, never cancel.
-            if (!util.eql(&actual, post_sha)) {
-                const ps = util.get(intent, "postState") orelse return OpError.OperationError;
-                try fs.writeJson(self.alloc, state_path, ps, 0o600);
-            }
+            try self.ensurePostState(state_path, post_state, &actual, pre_sha, post_sha);
             if (event) |ev| {
                 if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
             try self.finish(alloc, op_id, kind);
-            try report.recovered.append(op_id);
+            try report.recovered.append(try self.alloc.dupe(u8, op_id));
             return;
         }
         if (has_ledger and util.eql(&actual, post_sha)) {
@@ -372,7 +422,7 @@ pub const OperationLog = struct {
                 if (self.audit) |a| if (!audit_written) try a.commitEvent(ev);
             }
             try self.finish(alloc, op_id, kind);
-            try report.recovered.append(op_id);
+            try report.recovered.append(try self.alloc.dupe(u8, op_id));
             return;
         }
         if (util.eql(&actual, post_sha)) {
@@ -382,7 +432,7 @@ pub const OperationLog = struct {
                 }
             }
             try self.finish(alloc, op_id, kind);
-            try report.recovered.append(op_id);
+            try report.recovered.append(try self.alloc.dupe(u8, op_id));
             return;
         }
         if (util.eql(&actual, pre_sha)) {
@@ -392,25 +442,52 @@ pub const OperationLog = struct {
                     _ = try a.dismissPending(h);
                 }
                 try self.removeIntent(ipath);
-                try report.cancelled.append(op_id);
+                try report.cancelled.append(try self.alloc.dupe(u8, op_id));
             } else if (audit_written) {
-                const ps = util.get(intent, "postState") orelse return OpError.OperationError;
-                try fs.writeJson(self.alloc, state_path, ps, 0o600);
+                try self.ensurePostState(state_path, post_state, &actual, pre_sha, post_sha);
                 try self.finish(alloc, op_id, kind);
-                try report.recovered.append(op_id);
+                try report.recovered.append(try self.alloc.dupe(u8, op_id));
             } else {
                 if (self.audit) |a| {
                     const h = if (event) |ev| util.getStr(ev, "eventHash") else null;
                     _ = try a.dismissPending(h);
                 }
                 try self.removeIntent(ipath);
-                try report.cancelled.append(op_id);
+                try report.cancelled.append(try self.alloc.dupe(u8, op_id));
             }
             return;
         }
         // Neither pre nor post hash: the state was rewritten by something else.
         // Keep the intent so the operation stays fenced and diagnosable.
         return OpError.Unresolved;
+    }
+
+    /// The recorded state path must stay inside the state root (the parent of
+    /// the WAL directory). It may never point recovery at an arbitrary file.
+    fn statePathAllowed(self: *OperationLog, state_path: []const u8) bool {
+        if (std.mem.indexOf(u8, state_path, "..") != null) return false;
+        const parent = std.fs.path.dirname(state_path) orelse return false;
+        const state_root = std.fs.path.dirname(self.root) orelse return false;
+        return util.eql(parent, state_root);
+    }
+
+    /// Write the intent's postState only when the state file is still exactly at
+    /// the pre-state, then verify the bytes that landed on disk.
+    fn ensurePostState(
+        self: *OperationLog,
+        state_path: []const u8,
+        post_state: ?util.Value,
+        actual: *const [64]u8,
+        pre_sha: []const u8,
+        post_sha: []const u8,
+    ) !void {
+        if (util.eql(actual, post_sha)) return;
+        if (!util.eql(actual, pre_sha)) return OpError.Unresolved;
+        const ps = post_state orelse return OpError.OperationError;
+        try fs.writeJson(self.alloc, state_path, ps, 0o600);
+        try fs.fsyncDir(fs.dirname(state_path));
+        const after = try stateSha(state_path);
+        if (!util.eql(&after, post_sha)) return OpError.Unresolved;
     }
 
     fn removeIntent(self: *OperationLog, ipath: []const u8) !void {

@@ -89,6 +89,8 @@ def main() -> int:
                     help='run until this deadline (0 = just --requests); used for the 12h soak')
     ap.add_argument('--sample-interval', type=int, default=0,
                     help='seconds between RSS/fd/thread samples (default: 10 samples over the run)')
+    ap.add_argument('--report-json', default='',
+                    help='write the machine-readable summary (with completion flags) to this path')
     args = ap.parse_args()
 
     base = Path(tempfile.mkdtemp(prefix='rxa-soak-'))
@@ -166,15 +168,26 @@ def main() -> int:
                     per_method[name] = per_method.get(name, 0) + 1
             if args.mutate_every and i and i % args.mutate_every == 0:
                 did = f'm{i}'
-                call(sock_path, {
-                    'schemaVersion': 3, 'requestId': f'reg{i}', 'method': 'register',
-                    'body': {'decisionId': did, 'capability': 'route',
-                             'modelGeneration': 1, 'createdAtEpochSeconds': FIXED_NOW},
-                })
-                call(sock_path, {
-                    'schemaVersion': 3, 'requestId': f'fb{i}', 'method': 'feedback',
-                    'body': {'decisionId': did, 'outcome': 'success'},
-                })
+                try:
+                    reg = call(sock_path, {
+                        'schemaVersion': 3, 'requestId': f'reg{i}', 'method': 'register',
+                        'body': {'decisionId': did, 'capability': 'route',
+                                 'modelGeneration': 1, 'createdAtEpochSeconds': FIXED_NOW},
+                    })
+                    fb = call(sock_path, {
+                        'schemaVersion': 3, 'requestId': f'fb{i}', 'method': 'feedback',
+                        'body': {'decisionId': did, 'outcome': 'success'},
+                    })
+                    # A mutation that is silently rejected would hide a real
+                    # regression, so it counts as a soak failure.
+                    if not reg.get('ok', False) or not fb.get('ok', False):
+                        with lock:
+                            failures += 1
+                            per_method['mutation'] = per_method.get('mutation', 0) + 1
+                except Exception:
+                    with lock:
+                        failures += 1
+                        per_method['mutation'] = per_method.get('mutation', 0) + 1
 
         def worker(w: int) -> None:
             i = w
@@ -233,12 +246,20 @@ def main() -> int:
 
         quarter = max(len(samples) // 4, 1)
         processed_total = progress['done']
+        daemon_alive = proc.poll() is None
         summary = {
             'requests': processed_total - failures,
             'failures': failures,
             'seconds': round(elapsed, 2),
             'rate_per_sec': round(processed_total / elapsed, 1),
             'duration_seconds': round(elapsed, 1),
+            # Completion markers: only a run that reached its deadline with the
+            # daemon still alive and zero failures may be reported as complete.
+            'requested_duration_seconds': args.duration_seconds,
+            'completed': bool(daemon_alive and failures == 0 and
+                              (not args.duration_seconds or elapsed >= args.duration_seconds - 5)),
+            'daemon_alive_at_end': daemon_alive,
+            'finished_at_epoch_seconds': int(time.time()),
             'rss_start_kb': rss_start,
             'rss_end_kb': rss_end,
             'rss_growth_kb': rss_end - rss_start,
@@ -251,6 +272,8 @@ def main() -> int:
             'failures_by_method': per_method,
             'samples': samples,
         }
+        if args.report_json:
+            Path(args.report_json).write_text(json.dumps(summary, sort_keys=True, indent=2) + '\n')
         print(json.dumps(summary, sort_keys=True))
         return 0 if failures == 0 else 2
     finally:

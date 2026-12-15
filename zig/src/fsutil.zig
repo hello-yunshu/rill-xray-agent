@@ -94,7 +94,16 @@ pub const Stat = struct {
     mode: u32,
     uid: u32,
     nlink: u64,
+    /// Device/inode identity: used to prove that a path still refers to the
+    /// exact object this process created (e.g. its own listening socket)
+    /// instead of one replaced by another instance.
+    dev: u64 = 0,
+    inode: u64 = 0,
 };
+
+fn devOf(st: linux.Statx) u64 {
+    return (@as(u64, st.dev_major) << 32) | @as(u64, st.dev_minor);
+}
 
 fn statx(path: []const u8, flags: u32) FsError!linux.Statx {
     var buf: [max_path]u8 = undefined;
@@ -111,7 +120,7 @@ pub const STATX_NOFOLLOW: u32 = AT.SYMLINK_NOFOLLOW;
 
 pub fn statNoFollow(path: []const u8) !Stat {
     const st = try statx(path, STATX_NOFOLLOW);
-    return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink };
+    return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink, .dev = devOf(st), .inode = st.ino };
 }
 
 /// Stat that distinguishes "absent" (null) from "cannot inspect" (error).
@@ -123,11 +132,24 @@ pub fn statTry(path: []const u8) !?Stat {
         FsError.FileNotFound => return null,
         else => return err,
     };
-    return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink };
+    return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink, .dev = devOf(st), .inode = st.ino };
 }
 
 pub fn existsStrict(path: []const u8) !bool {
     return (try statTry(path)) != null;
+}
+
+/// Stat an already-open descriptor. Used with `fdSha256`: the type, size and
+/// digest then all describe one object, so a rename/symlink swap between a path
+/// stat and a path re-open cannot be used to pass verification with one file
+/// and report another.
+pub fn fdStat(f: Fd) FsError!Stat {
+    var st: linux.Statx = std.mem.zeroes(linux.Statx);
+    const rc = linux.statx(f.fd, "", linux.AT.EMPTY_PATH, STATX_BASIC, &st);
+    switch (linux.errno(rc)) {
+        .SUCCESS => return .{ .size = st.size, .mode = st.mode, .uid = st.uid, .nlink = st.nlink, .dev = devOf(st), .inode = st.ino },
+        else => |e| return errnoToFs(e),
+    }
 }
 
 // ------------------------------------------------------------------- open
@@ -382,6 +404,23 @@ pub fn fileSha256(path: []const u8) ![64]u8 {
     return fileSha256NoFollow(path);
 }
 
+/// Hash from an already-open descriptor, so the bytes hashed are exactly the
+/// bytes of the object that was fstat'ed (no path re-open, no rename/swap
+/// between the type check and the digest).
+pub fn fdSha256(f: Fd) ![64]u8 {
+    try f.seekTo(0);
+    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    var buf: [64 * 1024]u8 = undefined;
+    while (true) {
+        const n = try f.read(&buf);
+        if (n == 0) break;
+        h.update(buf[0..n]);
+    }
+    var out: [32]u8 = undefined;
+    h.final(&out);
+    return std.fmt.bytesToHex(out, .lower);
+}
+
 /// Hash a regular file opened with O_NOFOLLOW, so the digest belongs to the
 /// file that was type-checked (no symlink swap in between).
 pub fn fileSha256NoFollow(path: []const u8) ![64]u8 {
@@ -598,6 +637,21 @@ pub const FileLock = struct {
             else => {
                 f.close();
                 return null;
+            },
+        }
+    }
+
+    /// Shared advisory lock (flock LOCK_SH), matching Python's
+    /// `_lifecycle_lock(shared=True)`: readers may overlap, a lifecycle
+    /// mutation excludes them. Read-only, so an unprivileged reader can take it
+    /// on a root-owned lock file it may read.
+    pub fn acquireShared(path: []const u8) !FileLock {
+        const f = try openReadNoFollow(path);
+        switch (linux.errno(linux.flock(f.fd, LOCK_SH))) {
+            .SUCCESS => return .{ .fd = f.fd },
+            else => {
+                f.close();
+                return FsError.Io;
             },
         }
     }

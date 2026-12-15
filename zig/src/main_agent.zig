@@ -29,7 +29,7 @@ fn methodAllowed(method: []const u8) bool {
     return in(&ALLOWED, method);
 }
 
-fn sendError(alloc: std.mem.Allocator, fd: std.posix.socket_t, rid: []const u8, code: []const u8, message: []const u8) void {
+fn sendError(alloc: std.mem.Allocator, fd: std.posix.socket_t, rid: []const u8, code: []const u8, message: []const u8, deadline: ipc.Deadline) void {
     var o = util.objAlloc(alloc);
     util.putInt(&o, "schemaVersion", 3) catch return;
     util.putStr(&o, "requestId", rid) catch return;
@@ -40,18 +40,18 @@ fn sendError(alloc: std.mem.Allocator, fd: std.posix.socket_t, rid: []const u8, 
     util.put(&o, "error", e) catch return;
     const body = util.canonicalAlloc(alloc, o) catch return;
     const with_nl = std.fmt.allocPrint(alloc, "{s}\n", .{body}) catch return;
-    ipc.writeFrame(fd, with_nl);
+    _ = ipc.writeFrameDeadline(fd, with_nl, deadline);
 }
 
-fn proxy(alloc: std.mem.Allocator, upstream: []const u8, envelope: util.Value) !util.Value {
+fn proxy(alloc: std.mem.Allocator, upstream: []const u8, envelope: util.Value, deadline: ipc.Deadline) !util.Value {
     const fd = try ipc.connectUnix(upstream);
     defer {
         _ = std.os.linux.close(fd);
     }
     const body = try util.canonicalAlloc(alloc, envelope);
     const with_nl = try std.fmt.allocPrint(alloc, "{s}\n", .{body});
-    ipc.writeFrame(fd, with_nl);
-    const frame = try ipc.readFrame(alloc, fd);
+    if (!ipc.writeFrameDeadline(fd, with_nl, deadline)) return error.UpstreamWrite;
+    const frame = try ipc.readFrameDeadline(alloc, fd, deadline);
     const parsed = try util.parse(alloc, frame);
     return parsed.value;
 }
@@ -61,16 +61,22 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     defer {
         _ = std.os.linux.close(fd);
     }
+    const deadline = ipc.Deadline.in(ipc.REQUEST_DEADLINE_MS);
     var arena = std.heap.ArenaAllocator.init(std.heap.smp_allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var rid: []const u8 = "unknown";
-    const frame = ipc.readFrame(a, fd) catch {
-        sendError(a, fd, rid, "transportError", "read failed");
+    const frame = ipc.readFrameDeadline(a, fd, deadline) catch {
+        sendError(a, fd, rid, "transportError", "read failed", deadline);
         return;
     };
+    // Deny an unauthorized peer before spending anything on JSON parsing.
+    if (!agent.acl.authorize(creds)) {
+        sendError(a, fd, rid, "forbiddenPeer", "peer uid not allowed", deadline);
+        return;
+    }
     const parsed = util.parse(a, frame) catch {
-        sendError(a, fd, rid, "transportError", "invalid JSON frame");
+        sendError(a, fd, rid, "transportError", "invalid JSON frame", deadline);
         return;
     };
     const envelope = parsed.value;
@@ -78,31 +84,27 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
         if (r.len > 0) rid = r;
     }
     const method = util.getStr(envelope, "method") orelse {
-        sendError(a, fd, rid, "contractViolation", "invalid envelope/method");
+        sendError(a, fd, rid, "contractViolation", "invalid envelope/method", deadline);
         return;
     };
-    if (!agent.acl.authorize(creds)) {
-        sendError(a, fd, rid, "forbiddenPeer", "peer uid not allowed");
-        return;
-    }
     if (!methodAllowed(method)) {
-        sendError(a, fd, rid, "forbiddenMethod", "not allowed");
+        sendError(a, fd, rid, "forbiddenMethod", "not allowed", deadline);
         return;
     }
     if (in(&ROOT_ONLY, method) and (!creds.available or creds.uid != 0)) {
-        sendError(a, fd, rid, "forbiddenPeer", "peer uid not allowed");
+        sendError(a, fd, rid, "forbiddenPeer", "peer uid not allowed", deadline);
         return;
     }
-    const out = proxy(a, agent.runtime_socket, envelope) catch {
-        sendError(a, fd, rid, "runtimeUnavailable", "runtime unavailable");
+    const out = proxy(a, agent.runtime_socket, envelope, deadline) catch {
+        sendError(a, fd, rid, "runtimeUnavailable", "runtime unavailable", deadline);
         return;
     };
     const body = util.canonicalAlloc(a, out) catch {
-        sendError(a, fd, rid, "transportError", "encode failed");
+        sendError(a, fd, rid, "transportError", "encode failed", deadline);
         return;
     };
     const with_nl = std.fmt.allocPrint(a, "{s}\n", .{body}) catch return;
-    ipc.writeFrame(fd, with_nl);
+    _ = ipc.writeFrameDeadline(fd, with_nl, deadline);
 }
 
 pub fn main(init: std.process.Init) !void {

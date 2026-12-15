@@ -327,43 +327,24 @@ pub const RuntimeState = struct {
     }
 };
 
-/// Trim the pending-decision registry: drop entries older than `ttl_seconds`
-/// (when enabled) and then the oldest ones until at most `max_entries` remain.
-/// Evicted decisions were never resolved, so nothing durable is lost: a later
-/// root result/feedback for them is answered "unknown pending decision"
-/// exactly like any other never-registered id. Returns the number evicted.
-pub fn trimPending(pending: *std.json.ObjectMap, max_entries: usize, ttl_seconds: i64, now: i64) !usize {
-    const total = pending.count();
-    if (total == 0) return 0;
-    const ttl: i64 = if (ttl_seconds > 0) ttl_seconds else std.math.maxInt(i64);
-    if (total <= max_entries and ttl == std.math.maxInt(i64)) return 0;
-    const alloc = util.scratch();
-    const Key = struct {
-        id: []const u8,
-        registered: i64,
-    };
-    var keys = std.array_list.Managed(Key).init(alloc);
+/// Count unresolved registrations older than `ttl_seconds` for observability.
+///
+/// Pending entries are NEVER silently evicted (RX-E): deleting an identity
+/// would let the same Decision ID with a different identity register again and
+/// would hide decisions whose host-side effects are still outstanding. Capacity
+/// is enforced by bounded admission at registration time instead, and a stale
+/// count is surfaced in health/metrics so an operator can see the backlog.
+pub fn countStalePending(pending: *std.json.ObjectMap, ttl_seconds: i64, now: i64) usize {
+    if (ttl_seconds <= 0) return 0;
+    var stale: usize = 0;
     var it = pending.iterator();
     while (it.next()) |e| {
-        const registered = util.getInt(e.value_ptr.*, "registeredAtEpochSeconds") orelse 0;
-        keys.append(.{ .id = e.key_ptr.*, .registered = registered }) catch return 0;
+        const registered = util.getInt(e.value_ptr.*, "registeredAtEpochSeconds") orelse continue;
+        // A clock that moved backwards must not mark everything stale; only a
+        // strictly older registration counts.
+        if (registered < now - ttl_seconds) stale += 1;
     }
-    std.mem.sort(Key, keys.items, {}, struct {
-        fn lt(_: void, a: Key, b: Key) bool {
-            if (a.registered != b.registered) return a.registered < b.registered;
-            return std.mem.lessThan(u8, a.id, b.id);
-        }
-    }.lt);
-    var evicted: usize = 0;
-    var remaining = total;
-    for (keys.items) |k| {
-        const expired = ttl != std.math.maxInt(i64) and k.registered < now - ttl;
-        if (!expired and remaining <= max_entries) break;
-        _ = pending.orderedRemove(k.id);
-        remaining -= 1;
-        evicted += 1;
-    }
-    return evicted;
+    return stale;
 }
 
 pub fn identityObject(alloc: Allocator, capability: []const u8, decision_id: []const u8, generation: i64, created: i64) !util.Value {

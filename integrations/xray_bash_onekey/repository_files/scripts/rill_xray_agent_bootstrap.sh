@@ -16,6 +16,13 @@ actual=$(sha256sum "$BUNDLE" | awk '{print $1}')
 mkdir "$TMP/tree"
 tar -xzf "$BUNDLE" -C "$TMP/tree" --no-same-owner --no-same-permissions
 for path in "$TMP/tree"/*; do
-    case "$(basename "$path")" in scripts|systemd|rill_payload) ;; *) exit 65 ;; esac
+    case "$(basename "$path")" in
+        # `assets` carries the per-architecture native payload
+        # (assets/zig/<triple>) that the installer verifies and installs.
+        # Without it the installer fails closed instead of silently falling
+        # back to the Python implementation.
+        scripts|systemd|rill_payload|assets) ;;
+        *) exit 65 ;;
+    esac
 done
 bash "$TMP/tree/scripts/rill_xray_agent_install.sh" "$@"

@@ -36,6 +36,12 @@ pub const Error = error{
     SymlinkIntent,
     InvalidEvent,
     ChainMoved,
+    /// A pending intent exists for a different event than the one being
+    /// committed: the durable reservation and the caller disagree, which must
+    /// never be resolved by silently dropping one of them.
+    ForeignIntent,
+    /// The event's own canonical digest does not match its eventHash.
+    CorruptEvent,
     FaultInjected,
     Io,
     OutOfMemory,
@@ -78,6 +84,13 @@ pub const AuditLog = struct {
     /// one request per thread, and a health check (full verify) concurrent with
     /// an append used to free segment names under the appender.
     mutex: util.RecursiveMutex = .{},
+    /// Cross-process `.lock` ownership. The in-process mutex cannot replace the
+    /// file lock: the Python fallback (and a restarting twin) write the same
+    /// chain. `lock_depth` makes entry points that nest (append -> reserve ->
+    /// commitEvent) acquire it exactly once, because flock on a second fd in
+    /// the same process would deadlock.
+    lock_depth: u32 = 0,
+    file_lock: ?fs.FileLock = null,
 
     pub fn init(alloc: Allocator, root: []const u8) !*AuditLog {
         return initSized(alloc, root, SEGMENT_BYTES, TOTAL_BYTES);
@@ -112,12 +125,36 @@ pub const AuditLog = struct {
         return self;
     }
 
-    fn refresh(self: *AuditLog) anyerror!void {
+    fn enterFileLock(self: *AuditLog) anyerror!void {
+        // Caller holds `mutex`.
+        if (self.lock_depth > 0) {
+            self.lock_depth += 1;
+            return;
+        }
+        self.file_lock = try fs.FileLock.acquire(self.lock_path);
+        self.lock_depth = 1;
+    }
+
+    fn exitFileLock(self: *AuditLog) void {
+        if (self.lock_depth == 0) return;
+        self.lock_depth -= 1;
+        if (self.lock_depth > 0) return;
+        if (self.file_lock) |*l| l.release();
+        self.file_lock = null;
+    }
+
+    pub fn refresh(self: *AuditLog) anyerror!void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        // Phase 1: rebuild the segment list from disk. verify() runs on every
-        // health check, so the previous name allocations are released first -
-        // otherwise each verification would leak one name per segment.
+        try self.enterFileLock();
+        defer self.exitFileLock();
+        return self.refreshLocked();
+    }
+
+    /// Phase 1: rebuild the segment list from disk. verify() runs on every
+    /// health check, so the previous name allocations are released first -
+    /// otherwise each verification would leak one name per segment.
+    fn rebuildSegmentsLocked(self: *AuditLog) anyerror!void {
         for (self.segments.items) |seg| self.alloc.free(seg.name);
         self.segments.clearRetainingCapacity();
         const names = fs.listNames(self.alloc, self.root) catch return Error.Io;
@@ -148,6 +185,12 @@ pub const AuditLog = struct {
             total += st.size;
         }
         self.total_size = total;
+    }
+
+    /// Rebuild the segment list and fully verify the chain against head.json.
+    /// The caller holds `mutex` and the cross-process lock.
+    fn refreshLocked(self: *AuditLog) anyerror!void {
+        try self.rebuildSegmentsLocked();
 
         const has_head = fs.exists(self.head_path);
         if (self.segments.items.len == 0) {
@@ -167,18 +210,13 @@ pub const AuditLog = struct {
         }
         if (!has_head) {
             // Crash recovery: segments are durable but the head write was
-            // interrupted. Python's intent-driven reconcile covers this; only
-            // accept it when a pending intent exists, then scan + reconcile.
+            // interrupted. Only an existing intent may resolve this, and the
+            // intent is validated against the freshly scanned chain.
             if (!fs.exists(self.intent_path)) return Error.HeadMissing;
-            const scanned = try self.scanSegments();
-            self.seq = scanned.sequence;
-            self.head = scanned.hash;
-            self.initialized = true;
-            const recovered = try self.reconcile();
-            self.seq = recovered.sequence;
-            self.head = recovered.hash;
+            _ = try self.recoverHeadLocked();
             self.last_seg_bytes = if (self.segments.items.len > 0) self.segments.items[self.segments.items.len - 1].bytes else 0;
             self.head_size = fs.fileSize(self.head_path) catch 0;
+            self.initialized = true;
             return;
         }
         const head = try self.readHead();
@@ -252,7 +290,9 @@ pub const AuditLog = struct {
     pub fn verifyFull(self: *AuditLog) anyerror!Head {
         self.mutex.lock();
         defer self.mutex.unlock();
-        try self.refresh();
+        try self.enterFileLock();
+        defer self.exitFileLock();
+        try self.refreshLocked();
         // Python verify() accepts an empty chain with no head file.
         if (self.segments.items.len == 0 and !fs.exists(self.head_path))
             return .{ .sequence = 0, .hash = GENESIS };
@@ -295,30 +335,31 @@ pub const AuditLog = struct {
         return e;
     }
 
-    /// Head to chain the next event onto. The cached head is only a hint: it is
-    /// re-validated against the durable head before use, and any divergence
-    /// (another process — e.g. the Python fallback — appended or rewrote the
-    /// chain) forces a full re-verification instead of trusting the cache.
+    /// Head to chain the next event onto.
+    ///
+    /// Python's `_achain_head()` runs `verify()` - a full chain scan - before
+    /// every event it builds. The cached head is never sufficient: a
+    /// same-length rewrite of historical bytes leaves head/length/mtime
+    /// identical and is only visible by re-hashing every event. This path
+    /// therefore always performs the full verification (RX-C); the append
+    /// loop below only re-checks the head link against the durable head file.
     fn achainHead(self: *AuditLog) anyerror!Head {
-        if (!self.initialized) try self.refresh();
         if (fs.exists(self.intent_path)) return self.reconcile();
-        if (!fs.exists(self.head_path)) {
-            if (self.segments.items.len > 0) return Error.HeadMissing;
-            return .{ .sequence = 0, .hash = GENESIS };
-        }
-        const disk = try self.readHead();
-        if (disk.sequence != self.seq or !util.eql(&disk.hash, &self.head)) {
-            try self.refresh();
-            if (self.seq != disk.sequence or !util.eql(&self.head, &disk.hash)) return Error.HeadMismatch;
-        }
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        try self.refreshLocked();
         return .{ .sequence = self.seq, .hash = self.head };
     }
 
     pub fn reserve(self: *AuditLog, event: util.Value) anyerror!util.Value {
         self.mutex.lock();
         defer self.mutex.unlock();
-        var lock = try fs.FileLock.acquire(self.lock_path);
-        defer lock.release();
+        try self.enterFileLock();
+        defer self.exitFileLock();
+        // Validate the event identity before it becomes durable state: a short
+        // or malformed hash, a non-positive sequence or a digest that does not
+        // match its own canonical bytes must never reach the intent file.
+        _ = try self.validateEvent(event);
         const line = try util.canonicalAlloc(util.scratch(), event);
         const line_len = line.len + 1;
         if (self.total_size + line_len > self.total_bytes) return Error.CapacityExhausted;
@@ -337,6 +378,8 @@ pub const AuditLog = struct {
     pub fn dismissPending(self: *AuditLog, event_hash: ?[]const u8) anyerror!bool {
         self.mutex.lock();
         defer self.mutex.unlock();
+        try self.enterFileLock();
+        defer self.exitFileLock();
         if (!fs.exists(self.intent_path)) return false;
         if (event_hash) |want| {
             var parsed = fs.readJson(self.alloc, self.intent_path) catch return Error.InvalidEvent;
@@ -353,25 +396,39 @@ pub const AuditLog = struct {
     pub fn commitEvent(self: *AuditLog, event: util.Value) anyerror!void {
         self.mutex.lock();
         defer self.mutex.unlock();
-        if (!self.initialized) try self.refresh();
-        var lock = try fs.FileLock.acquire(self.lock_path);
-        defer lock.release();
+        try self.enterFileLock();
+        defer self.exitFileLock();
         if (util.getenv("RILL_AUDIT_IO_ERROR")) |v| {
             if (util.eql(v, "1")) return Error.FaultInjected;
         }
-        const e_hash = util.getStr(event, "eventHash") orelse return Error.InvalidEvent;
-        const e_seq = util.getInt(event, "sequence") orelse return Error.InvalidEvent;
-
-        // Serialize against every writer (this process, the Python fallback and
-        // a restarting twin) and refuse to append onto a head that moved after
-        // the event was built: the resulting line would fork the chain.
-        if (!fs.exists(self.intent_path)) {
-            const prev = util.getStr(event, "previousEventHash") orelse return Error.InvalidEvent;
-            const disk = if (fs.exists(self.head_path)) try self.readHead() else Head{ .sequence = 0, .hash = GENESIS };
-            if (disk.sequence != e_seq - 1 or !util.eql(&disk.hash, prev)) {
-                try self.refresh();
-                return Error.ChainMoved;
+        if (!self.initialized) {
+            if (fs.exists(self.intent_path)) {
+                _ = try self.recoverHeadLocked();
+            } else {
+                try self.refreshLocked();
             }
+        }
+        const e_hash = try self.validateEvent(event);
+        const e_seq = util.getInt(event, "sequence").?;
+        const prev = util.getStr(event, "previousEventHash").?;
+
+        // The durable head is authoritative, with or without a pending intent.
+        // The previous code skipped this check whenever an intent existed,
+        // which let a stale intent authorise an append onto a moved chain.
+        const disk = if (fs.exists(self.head_path)) try self.readHead() else Head{ .sequence = 0, .hash = GENESIS };
+        if (disk.sequence != e_seq - 1 or !util.eql(&disk.hash, prev)) return Error.ChainMoved;
+
+        // A pending intent is a reservation for exactly one event. Committing a
+        // different event used to delete the intent and append anyway; now it
+        // fails closed so the WAL/audit state machine stays diagnosable.
+        if (fs.exists(self.intent_path)) {
+            var intent_parsed = fs.readJsonStrict(self.alloc, self.intent_path) catch return Error.InvalidEvent;
+            defer intent_parsed.deinit();
+            const ev = util.get(intent_parsed.value, "event") orelse return Error.InvalidEvent;
+            const ih = util.getStr(ev, "eventHash") orelse return Error.InvalidEvent;
+            const iseq = util.getInt(ev, "sequence") orelse return Error.InvalidEvent;
+            const iprev = util.getStr(ev, "previousEventHash") orelse return Error.InvalidEvent;
+            if (!util.eql(ih, e_hash) or iseq != e_seq or !util.eql(iprev, prev)) return Error.ForeignIntent;
         }
 
         if (build_options.audit_legacy_scan) {
@@ -382,38 +439,57 @@ pub const AuditLog = struct {
             if (scanned.sequence != head.sequence or !util.eql(&scanned.hash, &head.hash))
                 return Error.ChainInvalid;
         }
-        if (fs.exists(self.intent_path)) {
-            var keep = true;
-            var parsed = fs.readJson(self.alloc, self.intent_path) catch blk: {
-                break :blk null;
-            };
-            if (parsed) |*p| {
-                defer p.deinit();
-                if (util.get(p.value, "event")) |ev| {
-                    if (util.getStr(ev, "eventHash")) |h| {
-                        if (util.eql(h, e_hash)) keep = true else keep = false;
-                    }
-                }
-            }
-            if (!keep) {
-                fs.unlink(self.intent_path);
-                try fs.fsyncDir(self.root);
-            }
-        }
-        if (build_options.audit_legacy_scan) {
-            if (!try self.containsFull(e_hash)) try self.appendSegment(event, e_hash, e_seq);
-        } else if (!self.containsFast(e_hash)) {
-            try self.appendSegment(event, e_hash, e_seq);
-        }
+        // Tri-state duplicate probe: absent is the only answer that permits an
+        // append; an unreadable or corrupt segment propagates instead.
+        if (!try self.containsFullStrict(e_hash)) try self.appendSegment(event, e_hash, e_seq);
         if (util.getenv("RILL_AUDIT_FAIL_AFTER_EVENT")) |v| {
             if (util.eql(v, "1")) return Error.FaultInjected;
         }
         try self.writeHead(e_seq, e_hash);
         fs.unlink(self.intent_path);
+        if (fs.exists(self.intent_path)) return Error.Io;
         try fs.fsyncDir(self.root);
+        // Read back what was actually persisted: a torn or replaced head must
+        // not be reported as a successful commit.
+        const written = try self.readHead();
+        if (written.sequence != e_seq or !util.eql(&written.hash, e_hash)) return Error.HeadMismatch;
         self.seq = e_seq;
-        @memcpy(&self.head, e_hash[0..64]);
+        self.head = written.hash;
         self.head_size = fs.fileSize(self.head_path) catch 0;
+        self.initialized = true;
+    }
+
+    /// Capacity probe for a caller that must know BEFORE it persists its own
+    /// intent whether the reservation can succeed (the WAL writes its intent
+    /// first, then reserves the audit event).
+    pub fn hasCapacity(self: *AuditLog, line_len: u64) anyerror!bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (!self.initialized) try self.refresh();
+        return self.total_size + line_len <= self.total_bytes;
+    }
+
+    /// Validate an event's identity and self-digest. Returns its hash.
+    pub fn validateEvent(self: *AuditLog, event: util.Value) ![]const u8 {
+        _ = self;
+        if (!util.isObj(event)) return Error.InvalidEvent;
+        const seq = util.getInt(event, "sequence") orelse return Error.InvalidEvent;
+        if (seq < 1) return Error.InvalidEvent;
+        const hash = util.getStr(event, "eventHash") orelse return Error.InvalidEvent;
+        const prev = util.getStr(event, "previousEventHash") orelse return Error.InvalidEvent;
+        if (hash.len != 64 or prev.len != 64) return Error.InvalidEvent;
+        if (!isLowerHex(hash) or !isLowerHex(prev)) return Error.InvalidEvent;
+        if ((util.getInt(event, "schemaVersion") orelse 0) != 1) return Error.InvalidEvent;
+        if (util.getStr(event, "eventType") == null) return Error.InvalidEvent;
+        var copy = util.objAlloc(util.scratch());
+        var it = event.object.iterator();
+        while (it.next()) |e| {
+            if (util.eql(e.key_ptr.*, "eventHash")) continue;
+            try copy.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
+        }
+        const hex = try util.digestHex(util.scratch(), copy);
+        if (!util.eql(&hex, hash)) return Error.CorruptEvent;
+        return hash;
     }
 
     fn writeHead(self: *AuditLog, seq: i64, hash: []const u8) anyerror!void {
@@ -424,48 +500,38 @@ pub const AuditLog = struct {
         fs.writeJson(self.alloc, self.head_path, o, 0o600) catch return Error.Io;
     }
 
-    /// O(1) idempotency probe: a retried commit can only ever duplicate the
-    /// most recent event, so checking the cached head plus the tail line of the
-    /// newest segment is sufficient. Full-chain duplicate detection lives in
-    /// reconcile()/containsHash() and is only used on the recovery path.
-    fn containsFast(self: *AuditLog, hash: []const u8) bool {
-        if (util.eql(&self.head, hash)) return true;
-        if (self.segments.items.len == 0) return false;
-        const last = self.segments.items[self.segments.items.len - 1];
-        const path = std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, last.name }) catch return false;
-        defer self.alloc.free(path);
-        const data = fs.readTailAlloc(self.alloc, path, 64 * 1024) catch return false;
-        defer self.alloc.free(data);
-        var end = data.len;
-        while (end > 0 and data[end - 1] == '\n') end -= 1;
-        const start = if (std.mem.lastIndexOfScalar(u8, data[0..end], '\n')) |p| p + 1 else 0;
-        const line = data[start..end];
-        if (line.len == 0) return false;
-        var parsed = util.parse(self.alloc, line) catch return false;
-        defer parsed.deinit();
-        const h = util.getStr(parsed.value, "eventHash") orelse return false;
-        return util.eql(h, hash);
-    }
-
-    pub fn containsHash(self: *AuditLog, hash: []const u8) !bool {
+    pub fn containsHash(self: *AuditLog, hash: []const u8) anyerror!bool {
         self.mutex.lock();
         defer self.mutex.unlock();
-        if (util.eql(&self.head, hash)) return true;
-        return self.containsFull(hash);
+        try self.enterFileLock();
+        defer self.exitFileLock();
+        // Refresh the real segment list and re-verify the chain before deciding
+        // whether an event identity exists: a stale cache must never answer
+        // this, and an unverifiable chain must not look like "absent".
+        try self.refreshLocked();
+        return self.containsFullStrict(hash);
     }
 
-    fn containsFull(self: *AuditLog, hash: []const u8) anyerror!bool {
+    /// Tri-state duplicate probe: `true` when present, `false` only when the
+    /// whole chain was read and verified and the hash genuinely is not there.
+    /// Unreadable/parse-failing segments propagate as errors (RX-C): WAL
+    /// recovery must not treat an unverifiable event as missing.
+    fn containsFullStrict(self: *AuditLog, hash: []const u8) anyerror!bool {
+        if (util.eql(&self.head, hash)) return true;
         for (self.segments.items) |seg| {
-            const path = try std.fmt.allocPrint(util.scratch(), "{s}/{s}", .{ self.root, seg.name });
-            const data = fs.readFileAlloc(self.alloc, path, 256 * 1024 * 1024) catch return false;
+            const path = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ self.root, seg.name });
+            defer self.alloc.free(path);
+            if (fs.isSymlink(path)) return Error.SymlinkSegment;
+            const data = try fs.readFileAllocStrict(self.alloc, path, 256 * 1024 * 1024);
+            defer self.alloc.free(data);
             var it = std.mem.splitScalar(u8, data, '\n');
             while (it.next()) |line| {
                 if (line.len == 0) continue;
-                var parsed = util.parse(self.alloc, line) catch continue;
+                var parsed = util.parse(self.alloc, line) catch return Error.ChainInvalid;
                 defer parsed.deinit();
-                if (util.getStr(parsed.value, "eventHash")) |h| {
-                    if (util.eql(h, hash)) return true;
-                }
+                const h = util.getStr(parsed.value, "eventHash") orelse return Error.ChainInvalid;
+                if (h.len != 64 or !isLowerHex(h)) return Error.ChainInvalid;
+                if (util.eql(h, hash)) return true;
             }
         }
         return false;
@@ -519,21 +585,58 @@ pub const AuditLog = struct {
         _ = e_hash;
     }
 
+    /// Resolve a pending append intent against the real chain. The caller holds
+    /// `mutex` and the cross-process lock and has already rebuilt the segment
+    /// list. The intent is only appended when it is the exact successor of the
+    /// durable tail; anything else is a fork and is refused.
+    fn recoverHeadLocked(self: *AuditLog) anyerror!Head {
+        var parsed = fs.readJsonStrict(self.alloc, self.intent_path) catch return Error.InvalidEvent;
+        defer parsed.deinit();
+        const ev = util.get(parsed.value, "event") orelse return Error.InvalidEvent;
+        const hash = try self.validateEvent(ev);
+        const seq = util.getInt(ev, "sequence").?;
+        const prev = util.getStr(ev, "previousEventHash").?;
+
+        const scanned = try self.scanSegments();
+        self.seq = scanned.sequence;
+        self.head = scanned.hash;
+
+        if (util.eql(&scanned.hash, hash)) {
+            // The event is already the durable tail: only the head file and the
+            // intent cleanup are missing.
+        } else if (seq == scanned.sequence + 1 and util.eql(prev, &scanned.hash)) {
+            try self.appendSegment(ev, hash, seq);
+        } else {
+            return Error.ChainMoved;
+        }
+        try self.writeHead(seq, hash);
+        fs.unlink(self.intent_path);
+        if (fs.exists(self.intent_path)) return Error.Io;
+        try fs.fsyncDir(self.root);
+        const written = try self.readHead();
+        if (written.sequence != seq or !util.eql(&written.hash, hash)) return Error.HeadMismatch;
+        self.seq = seq;
+        self.head = written.hash;
+        self.head_size = fs.fileSize(self.head_path) catch 0;
+        self.last_seg_bytes = if (self.segments.items.len > 0) self.segments.items[self.segments.items.len - 1].bytes else 0;
+        self.initialized = true;
+        return .{ .sequence = self.seq, .hash = self.head };
+    }
+
     pub fn reconcile(self: *AuditLog) anyerror!Head {
         self.mutex.lock();
         defer self.mutex.unlock();
-        if (!fs.exists(self.intent_path)) return self.verify();
-        var parsed = fs.readJson(self.alloc, self.intent_path) catch return Error.InvalidEvent;
-        defer parsed.deinit();
-        const ev = util.get(parsed.value, "event") orelse return Error.InvalidEvent;
-        const hash = util.getStr(ev, "eventHash") orelse return Error.InvalidEvent;
-        const seq = util.getInt(ev, "sequence") orelse return Error.InvalidEvent;
-        if (!self.containsFast(hash)) try self.appendSegment(ev, hash, seq);
-        try self.writeHead(seq, hash);
-        fs.unlink(self.intent_path);
-        try fs.fsyncDir(self.root);
-        self.seq = seq;
-        @memcpy(&self.head, hash[0..64]);
+        try self.enterFileLock();
+        defer self.exitFileLock();
+        try self.rebuildSegmentsLocked();
+        if (!fs.exists(self.intent_path)) {
+            try self.refreshLocked();
+            return .{ .sequence = self.seq, .hash = self.head };
+        }
+        _ = try self.recoverHeadLocked();
+        // The resolved chain is verified end to end before it is reported: a
+        // recovery that produced an inconsistent head must not look healthy.
+        try self.refreshLocked();
         return .{ .sequence = self.seq, .hash = self.head };
     }
 
@@ -553,6 +656,13 @@ pub const AuditLog = struct {
         return ev;
     }
 };
+
+fn isLowerHex(s: []const u8) bool {
+    for (s) |c| {
+        if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) return false;
+    }
+    return true;
+}
 
 fn segNumber(name: []const u8) i64 {
     const rest = name["events-".len .. name.len - ".jsonl".len];
@@ -696,4 +806,69 @@ test "rebuilding an event after another writer moved the head is refused" {
     // Committing the stale event must fail closed instead of forking the chain.
     try std.testing.expectError(error.ChainMoved, writer.commitEvent(stale));
     _ = try writer.verify();
+}
+
+test "append refuses to chain onto a tampered chain (no cached-head shortcut)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-append-tamper") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    var log = try AuditLog.init(a, root);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "original");
+    _ = try log.append("test.event", "system", "runtime", details, 100);
+    // Same-length rewrite of a committed event. The cached head still matches
+    // the head file, so only the full verification can notice.
+    const seg_path = try std.fmt.allocPrint(a, "{s}/events-000001.jsonl", .{root});
+    const before = try fs.readFileAllocStrict(a, seg_path, 1024 * 1024);
+    const patched = try a.dupe(u8, before);
+    const idx = std.mem.indexOf(u8, patched, "original") orelse return error.SkipZigTest;
+    @memcpy(patched[idx .. idx + "original".len], "ORIGINAL");
+    try fs.writeAtomic(seg_path, patched, 0o600);
+    // The next append must fail: building an event requires the Python
+    // `_achain_head` full verification, not a head/length comparison.
+    try std.testing.expectError(error.ChainInvalid, log.append("test.event", "system", "runtime", details, 101));
+    // And the duplicate probe refuses to answer "absent" for an unverifiable chain.
+    try std.testing.expectError(error.ChainInvalid, log.containsHash(&GENESIS));
+}
+
+test "committing a different event while an intent is pending fails closed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-foreign-intent") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    var log = try AuditLog.init(a, root);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "v");
+    const reserved = try log.buildEvent("test.event", "system", "runtime", details, 100);
+    const other = try log.buildEvent("test.event", "system", "runtime", details, 101);
+    _ = try log.reserve(reserved);
+    // The pending intent belongs to `reserved`; committing `other` used to
+    // delete the intent and append anyway.
+    try std.testing.expectError(error.ForeignIntent, log.commitEvent(other));
+    // The legitimate event still commits, and the intent is consumed.
+    try log.commitEvent(reserved);
+    const head = try log.verify();
+    try std.testing.expectEqual(@as(i64, 1), head.sequence);
+    try std.testing.expect(!fs.exists(log.intent_path));
+}
+
+test "a corrupt segment makes duplicate probing an error, never 'absent'" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = util.TestTmp.init("audit-contains") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = try a.dupe(u8, tmp.pathBuf());
+    var log = try AuditLog.init(a, root);
+    var details = util.objAlloc(a);
+    try util.putStr(&details, "k", "v");
+    _ = try log.append("test.event", "system", "runtime", details, 100);
+    const seg_path = try std.fmt.allocPrint(a, "{s}/events-000001.jsonl", .{root});
+    try fs.writeAtomic(seg_path, "not json\n", 0o600);
+    try std.testing.expectError(error.ChainInvalid, log.containsHash(&GENESIS));
 }

@@ -11,7 +11,7 @@ fn onSignal(_: std.posix.SIG) callconv(.c) void {
     ipc.requestStop();
 }
 
-fn sendError(fd: std.posix.socket_t, rid: []const u8, code: []const u8, message: []const u8, alloc: std.mem.Allocator) void {
+fn sendError(fd: std.posix.socket_t, rid: []const u8, code: []const u8, message: []const u8, alloc: std.mem.Allocator, deadline: ipc.Deadline) void {
     var o = util.objAlloc(alloc);
     util.putInt(&o, "schemaVersion", 3) catch return;
     util.putStr(&o, "requestId", rid) catch return;
@@ -22,15 +22,20 @@ fn sendError(fd: std.posix.socket_t, rid: []const u8, code: []const u8, message:
     util.put(&o, "error", e) catch return;
     const body = util.canonicalAlloc(alloc, o) catch return;
     const with_nl = std.fmt.allocPrint(alloc, "{s}\n", .{body}) catch return;
-    ipc.writeFrame(fd, with_nl);
+    _ = ipc.writeFrameDeadline(fd, with_nl, deadline);
 }
 
 /// Request arenas are recycled instead of created and destroyed per connection:
 /// a fresh arena per request made the backing allocator commit (and keep)
 /// several kB for every call, which showed up as an unbounded RSS slope.
-/// The pool is bounded; arenas beyond the bound are still freed after use.
+///
+/// The pool is bounded twice (RX-H): at most MAX_IDLE arenas are kept, and an
+/// arena that grew past MAX_RETAINED_BYTES is fully released instead of being
+/// parked with its high-water mark. Limiting only the pool count let a single
+/// oversized request pin its peak forever.
 const ArenaPool = struct {
     const MAX_IDLE = 8;
+    const MAX_RETAINED_BYTES = 256 * 1024;
     var lock: util.SpinLock = .{};
     var idle: [MAX_IDLE]?*std.heap.ArenaAllocator = @splat(null);
     var idle_len: usize = 0;
@@ -50,7 +55,13 @@ const ArenaPool = struct {
     }
 
     fn release(a: *std.heap.ArenaAllocator) void {
-        _ = a.reset(.retain_capacity);
+        if (a.queryCapacity() > MAX_RETAINED_BYTES) {
+            // Drop the oversized backing buffers; the (small) arena header is
+            // still reusable for the next request.
+            _ = a.reset(.free_all);
+        } else {
+            _ = a.reset(.retain_capacity);
+        }
         lock.lock();
         defer lock.unlock();
         if (idle_len < MAX_IDLE) {
@@ -68,8 +79,12 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     defer {
         _ = std.os.linux.close(fd);
     }
+    // Absolute request budget: every blocking socket operation below is bounded
+    // by what is left of it, so a slow-drip peer cannot extend a request (and
+    // its concurrency slot) indefinitely.
+    const deadline = ipc.Deadline.in(ipc.REQUEST_DEADLINE_MS);
     const arena = ArenaPool.acquire() orelse {
-        sendError(fd, "unknown", "transportError", "out of memory", std.heap.page_allocator);
+        sendError(fd, "unknown", "transportError", "out of memory", std.heap.page_allocator, deadline);
         return;
     };
     defer ArenaPool.release(arena);
@@ -83,14 +98,23 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
     const prev_scope = util.setScratch(a);
     defer _ = util.setScratch(prev_scope);
     var rid: []const u8 = "unknown";
-    const frame = ipc.readFrame(a, fd) catch {
+    const frame = ipc.readFrameDeadline(a, fd, deadline) catch {
         service.logAccess(a, creds, null, false);
-        sendError(fd, rid, "transportError", "read failed", a);
+        sendError(fd, rid, "transportError", "read failed", a, deadline);
         return;
     };
+    // Peer authorization is decided before any JSON parsing: an unauthorized
+    // local user must not be able to spend the server's parse budget. The
+    // connect-time credentials are authoritative, and a missing SO_PEERCRED
+    // answer denies (see AccessControl.authorize).
+    if (!service.acl.authorize(creds)) {
+        service.logAccess(a, creds, null, false);
+        sendError(fd, rid, "forbiddenPeer", "peer uid not allowed", a, deadline);
+        return;
+    }
     const parsed = util.parse(a, frame) catch {
         service.logAccess(a, creds, null, false);
-        sendError(fd, rid, "transportError", "invalid JSON frame", a);
+        sendError(fd, rid, "transportError", "invalid JSON frame", a, deadline);
         return;
     };
     const envelope = parsed.value;
@@ -98,23 +122,18 @@ fn handleConn(ctx: *anyopaque, fd: std.posix.socket_t, creds: ipc.Creds) void {
         if (r.len > 0) rid = r;
     }
     const method = util.getStr(envelope, "method");
-    if (!service.acl.authorize(creds)) {
-        service.logAccess(a, creds, method, false);
-        sendError(fd, rid, "forbiddenPeer", "peer uid not allowed", a);
-        return;
-    }
     const out = service.handle(arena, envelope, if (creds.available) creds.uid else null) catch {
         service.logAccess(a, creds, method, false);
-        sendError(fd, rid, "transportError", "internal error", a);
+        sendError(fd, rid, "transportError", "internal error", a, deadline);
         return;
     };
     service.logAccess(a, creds, method, util.getBool(out, "ok") orelse false);
     const body = util.canonicalAlloc(a, out) catch {
-        sendError(fd, rid, "transportError", "encode failed", a);
+        sendError(fd, rid, "transportError", "encode failed", a, deadline);
         return;
     };
     const with_nl = std.fmt.allocPrint(a, "{s}\n", .{body}) catch return;
-    ipc.writeFrame(fd, with_nl);
+    _ = ipc.writeFrameDeadline(fd, with_nl, deadline);
 }
 
 fn usage() void {
@@ -196,6 +215,12 @@ pub fn main(init: std.process.Init) !void {
             usage();
             return error.BadUsage;
         }
+    }
+    // Bounds are checked before anything is created: a negative or overflowing
+    // limit must be a usage error, never a silently disabled safety bound.
+    if (cfg.max_pending < 0 or cfg.pending_ttl_seconds < 0 or cfg.max_completed < 0) {
+        std.debug.print("rill-xray-agent-runtime: negative limits are not permitted\n", .{});
+        return error.BadUsage;
     }
     // Production ACL: dynamic identities (root, daemon account, service
     // account) plus explicitly authorized operators. `--strict-allowlist`
