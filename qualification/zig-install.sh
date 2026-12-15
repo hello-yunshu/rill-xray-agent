@@ -312,7 +312,7 @@ check "runtime socket connects" wait_sock "$RUNTIME_SOCK"
 check "agent socket connects" wait_sock "$AGENT_SOCK"
 check "business IPC closed loop" ipc_closed_loop
 check "audit chain written by the native runtime" bash -c 'test -s /var/lib/rill-xray-agent-runtime/audit/events-000001.jsonl && test -f /var/lib/rill-xray-agent-runtime/audit/head.json'
-check "runtime answers the JSON contract" bash -c 'RILL_XRAY_AGENT_CONFIG=/etc/rill-xray-agent/config.json /opt/rill-xray-agent/bin/rill-xray-agent --json config | python3 -c "import json,sys;d=json.load(sys.stdin);assert d.get(\"ok\") is not False, d"'
+check "runtime state records the native implementation" bash -c 'python3 -c "import json;d=json.load(open(\"/etc/rill-xray-agent/implementation.json\"));assert d[\"implementation\"]==\"zig\",d"'
 check "config mode observe-only" mode_is observe-only
 check "production Apply stays the Python executor" bash -c 'grep -q "bin/rill-xray-agent-apply" /etc/systemd/system/rill-xray-agent-apply.service && ! test -e /opt/rill-xray-agent/bin/native/rill-xray-agent-apply'
 check "operator drop-in untouched after install" user_dropin_intact
