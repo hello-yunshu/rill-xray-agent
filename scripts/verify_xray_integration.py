@@ -12,7 +12,13 @@ repository_files = integration / "repository_files"
 anchor = json.loads((integration / "UPSTREAM_ANCHOR.json").read_text())
 assert len(anchor["reviewedCommit"]) == 40
 assert re.fullmatch(r"[0-9a-f]{64}", anchor["hostContractDigest"])
-assert anchor["hostContractSchema"] == 1
+# The anchor may describe Host Contract v1 (integration surface only) or v2
+# (integration + release surface).  The semantic version must agree with it.
+assert anchor["hostContractSchema"] in (1, 2), anchor
+assert anchor.get("hostContractSemanticVersion", anchor["hostContractSchema"]) == anchor["hostContractSchema"]
+provenance = json.loads((root / "PROVENANCE/upstream.json").read_text())
+assert provenance["xray"]["hostContractDigest"] == anchor["hostContractDigest"]
+assert provenance["xray"].get("hostContractSchema", 1) == anchor["hostContractSchema"]
 required = [
     "repository_files/scripts/rill_xray_agent_manager.sh",
     "repository_files/scripts/rill_xray_agent_install.sh",
