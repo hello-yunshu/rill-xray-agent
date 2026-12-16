@@ -1,7 +1,8 @@
+ad09bf439b745da31503fdb6aa84e08318234be5c099a056533d24f00cfcce62  .github/sync-interlock.json
 4c3259d10874956f733b8adfcafe65a63c11f10c56e163a25438101bc74cb2e1  .github/workflows/experimental-native.yml
 c94a9dd2bb6bd2481ed309b917bcd6d17995dae7f9d753ce56cadbb0a3d536ee  .github/workflows/pid1-systemd.yml
 129c63b6968c9fa6f8a8ef54dca59127673ebb0032a72c08de1566387a64212a  .github/workflows/source-gates.yml
-b3e6881fff92a874f22dcc1ba9746068a900af8532a5bd0d12502ef1359492ea  .github/workflows/sync-xray-host-contract.yml
+cc0d4bc9b49d4bc9c90394bf7b0453e2e2e3cc5c22284cd24befc81ffb9d8528  .github/workflows/sync-xray-host-contract.yml
 64070701db3c67e4523c8adbe9fc6d566152da2bb718e84035c5adb7fee85cab  .github/workflows/zig-native.yml
 9b438c4d829a9981d0c596ab4f1fed8d8cbdc54c6a498d51641008ee3e0055f8  .gitignore
 052b072ab1fac7a3bc4417ff138eb5b9a83e65d9749e30ae4dced1b17ca6e7bb  CHANGELOG.md
@@ -85,6 +86,7 @@ e8f3511cb72a582ebb26d1c2b8bc921e7d7b0357d3d2bbee32e99b0f2d07c7ff  docs/bench/run
 51ccd95c632c0d06bbb37e3bb298c335781462ace50cb52ad87e899d7d673656  docs/bench/rx-final-2026-12-15/concurrent-8.json
 aa94dc94114c953c83f5d973cb501b5ca177bf75792119eb0c19708e977eb1a1  docs/bench/rx-final-2026-12-15/sequential-100k.json
 031d5b46d2c2f589aac00e5181fe42f43ce1adb38a40897c5b72e87785200272  docs/bench/rx-final-2026-12-15/soak-60m.json
+c0e02c749aacd0cc068c6f6d291ebbd6381248dcdf8ad5f6a61248ee9844a653  docs/full-zig/final-convergence.md
 055a345f6a0da725c42a09536a33d7680916d1494f5b2c70663d17a6f76f2c36  docs/zig-native-rewrite.md
 73913fd42fd03a913a6a63c373e374ddec0458672fcc2b24ae4169fe030cee1e  docs/zig-rx-convergence-report.md
 2d3ff903842f3a6677e0a5ad07046ef738a7038eec692e17793e883584465d00  integrations/xray_bash_onekey/.github/test/test_rill_upgrade_staged.sh
