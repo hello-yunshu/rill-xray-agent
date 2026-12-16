@@ -49,6 +49,7 @@ pub const Error = error{
     VerifyFailed,
     PreVerifyFailed,
     RestartFailed,
+    RestartRequired,
     HookFailed,
     CallbacksRequired,
     RestoreFailed,
@@ -985,7 +986,6 @@ pub const Transaction = struct {
     }
 
     fn rollbackRecover(self: *Transaction, w: []const u8, state_name: []const u8) Error!void {
-        _ = state_name;
         var req_parsed = try self.readRequest(w);
         defer req_parsed.deinit();
         const request = req_parsed.value;
@@ -1005,14 +1005,27 @@ pub const Transaction = struct {
         const managed = try self.expectedManaged(w, meta);
         defer self.alloc.free(managed);
 
+        // `prepared` is written before any live mutation, so the managed file
+        // and the running service still hold the old bytes and recovery is pure
+        // bookkeeping.  Every later state may already have restarted the
+        // service with the new config: restoring bytes without driving the real
+        // restart would report a clean rollback while the daemon keeps serving
+        // the new configuration.  Such a recovery must stay fail-closed.
+        const mutated = !util.eql(state_name, "prepared");
+        if (mutated and self.recovery_restart == null) return Error.RestartRequired;
+
+        const backup = try self.backupPath(w);
+        defer self.alloc.free(backup);
         try self.restoreManaged(w, managed, existed, meta);
-        if (self.recovery_restart) |restart| {
+        // Prove the restored bytes against the private backup before the
+        // service is allowed to load them.
+        try self.verifyRestoredBytes(managed, backup, existed);
+        if (mutated) {
+            const restart = self.recovery_restart.?;
             if (!restart(self.recovery_restart_ctx)) return Error.RestartFailed;
         }
         try self.writeGeneration(old);
-        const backup = try self.backupPath(w);
-        defer self.alloc.free(backup);
-        try self.verifyRestoredBytes(managed, backup, existed);
+        if (try self.generation() != old) return Error.GenerationInvalid;
 
         const bundle = try self.buildBundle(did, request, old, "rolledBack", "rolledBack");
         const bp = try self.artifactPath(w, "commit-bundle.json");
@@ -1225,6 +1238,7 @@ const TestHost = struct {
     delivery: []u8,
     live: []u8,
     restart_ok: bool = true,
+    restart_count: usize = 0,
     verify_ok: bool = true,
 
     fn init(alloc: Allocator) !*TestHost {
@@ -1283,6 +1297,7 @@ const TestHost = struct {
 
     fn restartCtx(ctx: ?*anyopaque) bool {
         const host: *TestHost = @ptrCast(@alignCast(ctx.?));
+        host.restart_count += 1;
         if (!host.restart_ok) return false;
         const bytes = fs.readFileAlloc(host.alloc, host.managed, 1024) catch return false;
         defer host.alloc.free(bytes);
@@ -1490,6 +1505,114 @@ test "root txn recovers every legacy intermediate state" {
         defer a.free(bp);
         try std.testing.expect(fs.isRegularNoFollow(bp));
     }
+}
+
+/// Seed a crash-interrupted transaction that never wrote a commit bundle.
+fn seedIntermediate(host: *TestHost, a: Allocator, did: []const u8, state_name: []const u8) ![]u8 {
+    const w = try host.work(did);
+    try fs.mkdirp(w);
+    const req_path = try std.fmt.allocPrint(a, "{s}/request.json", .{w});
+    try fs.writeAtomic(req_path, try std.fmt.allocPrint(a, "{{\"recommendationId\":\"{s}\",\"configurationGeneration\":1}}\n", .{did}), 0o600);
+    const meta_path = try std.fmt.allocPrint(a, "{s}/backup-metadata.json", .{w});
+    try fs.writeAtomic(meta_path, try std.fmt.allocPrint(a, "{{\"managedExisted\":true,\"managedPath\":\"{s}\",\"oldGeneration\":1,\"newGeneration\":2}}\n", .{host.managed}), 0o600);
+    const backup = try std.fmt.allocPrint(a, "{s}/managed.backup", .{w});
+    try fs.writeAtomic(backup, "old", 0o600);
+    const sp = try std.fmt.allocPrint(a, "{s}/state.json", .{w});
+    try fs.writeAtomic(sp, try std.fmt.allocPrint(a, "{{\"schemaVersion\":1,\"state\":\"{s}\"}}\n", .{state_name}), 0o640);
+    if (!util.eql(state_name, "prepared")) {
+        try fs.writeAtomic(host.managed, "new", 0o640);
+        try fs.writeAtomic(host.live, "new", 0o640);
+    }
+    return w;
+}
+
+test "root txn recovery without a restart callback stays fail-closed" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    var tx = host.txn();
+    const w = try seedIntermediate(&host, a, "d-no-restart", "applied");
+    const recovered = try tx.recoverAll();
+    defer {
+        for (recovered) |n| a.free(n);
+        a.free(recovered);
+    }
+    try std.testing.expectEqual(@as(usize, 1), recovered.len);
+    // No restart callback: the rollback cannot be proven against the live
+    // service, so the transaction must stay unverified instead of reporting a
+    // clean rolledBack while the daemon still runs the new configuration.
+    const state = try host.stateName("d-no-restart");
+    try std.testing.expectEqualStrings("rollbackUnverified", state);
+    try std.testing.expectEqual(@as(usize, 0), host.restart_count);
+    const bp = try std.fmt.allocPrint(a, "{s}/commit-bundle.json", .{w});
+    try std.testing.expect(!fs.exists(bp));
+    var scan = try tx.scanRecoveryState();
+    defer scan.deinit(a);
+    try std.testing.expect(scan.entries[0].recovery_required);
+}
+
+test "root txn recovery restarts the service with the restored bytes once" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    var tx = host.txn();
+    tx.setRecoveryRestart(TestHost.restartCtx, host);
+    const w = try seedIntermediate(&host, a, "d-recover-restart", "applied");
+    try host.assertFile(host.live, "new");
+    const recovered = try tx.recoverAll();
+    defer {
+        for (recovered) |n| a.free(n);
+        a.free(recovered);
+    }
+    try std.testing.expectEqual(@as(usize, 1), recovered.len);
+    try std.testing.expectEqual(@as(usize, 1), host.restart_count);
+    try host.assertFile(host.managed, "old");
+    // The live service must have been driven back to the restored config.
+    try host.assertFile(host.live, "old");
+    try host.assertFile(host.generation, "1\n");
+    const state = try host.stateName("d-recover-restart");
+    try std.testing.expectEqualStrings("rolledBack", state);
+    const bp = try std.fmt.allocPrint(a, "{s}/commit-bundle.json", .{w});
+    try std.testing.expect(fs.isRegularNoFollow(bp));
+    // A completed transaction must never restart or roll back again.
+    const again = try tx.recoverAll();
+    defer {
+        for (again) |n| a.free(n);
+        a.free(again);
+    }
+    try std.testing.expectEqual(@as(usize, 1), host.restart_count);
+    try host.assertFile(host.live, "old");
+}
+
+test "root txn recovery restart failure keeps rollbackUnverified" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    host.restart_ok = false;
+    var tx = host.txn();
+    tx.setRecoveryRestart(TestHost.restartCtx, host);
+    _ = try seedIntermediate(&host, a, "d-recover-fail", "applied");
+    const recovered = try tx.recoverAll();
+    defer {
+        for (recovered) |n| a.free(n);
+        a.free(recovered);
+    }
+    try std.testing.expectEqual(@as(usize, 1), recovered.len);
+    try std.testing.expectEqual(@as(usize, 1), host.restart_count);
+    const state = try host.stateName("d-recover-fail");
+    try std.testing.expectEqualStrings("rollbackUnverified", state);
+    // The daemon still runs the new config, so the host must not pretend the
+    // rollback succeeded or advance the generation backwards.
+    try host.assertFile(host.generation, "1\n");
+    var scan = try tx.scanRecoveryState();
+    defer scan.deinit(a);
+    try std.testing.expect(scan.entries[0].recovery_required);
 }
 
 test "root txn rejects tampered commit digest" {

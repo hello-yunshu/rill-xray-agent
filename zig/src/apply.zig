@@ -584,6 +584,12 @@ fn put(alloc: Allocator, obj: *util.Value, key: []const u8, value: anytype) !voi
 pub fn run(alloc: Allocator, cfg: Config) !util.Value {
     var exec = try Exec.init(alloc, cfg);
     defer exec.deinit();
+    // Bind crash recovery to the real service restart only after `exec` has a
+    // stable address: recovery rewrites the managed config from the backup and
+    // must drive the same privileged restart/verify boundary as a live apply,
+    // otherwise a crash mid-apply would leave the daemon running the new
+    // configuration while the disk was rolled back.
+    exec.txn.setRecoveryRestart(Exec.restartXray, &exec);
     if (exec.spoolOkay()) |message| return exec.rejected(null, message);
 
     const claim = try exec.pathInSpool("apply.claim");
