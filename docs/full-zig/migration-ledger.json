@@ -1,16 +1,19 @@
 {
   "schemaVersion": 1,
-  "task": "RILL_XRAY_AGENT_FULL_ZIG_GOAL_2026-12-16",
+  "task": "RILL_XRAY_AGENT_FULL_ZIG_CONVERGENCE_2026-12-16",
   "baseline": {
     "fetchedAt": "2026-12-16",
-    "originMain": "a3e929be72f496c03ff615c1fdd627c1306ed272",
-    "tree": "f4b4b6b710016e9bb2432e1abe35e72663e11997",
-    "candidateBranch": "trae/agent-full-zig-native",
-    "historicalPr29Head": "a7618a91169ad27dda1f46e9d62d7e7c82853262",
+    "originMain": "dfb060e7854319d532dab9d3dbbf135a2a0adec7",
+    "originMainParent": "a3e929be72f496c03ff615c1fdd627c1306ed272",
+    "tree": "7b6cf55ddfa7329aa9ba8854718571c55dfa3e1d",
+    "candidateBranch": "trae/full-zig-convergence",
+    "adoptedCandidate": "trae/agent-full-zig-native @ 0fefe730e66926f88eda850282d5fb290e77b87e",
+    "referenceCandidate": "trae/agent-full-zig-native-xtp4l5zt @ 3155c8f7b145295289081a4be354e9e8860417c8",
+    "mergeBase": "a3e929be72f496c03ff615c1fdd627c1306ed272",
     "notes": [
-      "PR #29 is merged; origin/main equals the task-book baseline.",
-      "Remote branch trae/agent-edbe2550b44f4c36 at 389f9e02e9e769f7292c9b3514d209d6f39106c6 has one unrelated external support document and a failing Source Gates run; it is not main and is not used as a base.",
-      "The pre-existing local main checkout at bc6dc3e is stale and was not modified."
+      "Latest main carries two commits the audited candidate predates: 49b9d47 (Rill publisher key rotation) and dfb060e (canonical manifest/sums refresh).",
+      "The convergence branch takes candidate A's audited tree as the single production port and re-applies latest main content on top; the two independent rewrites are never merged wholesale and no third implementation is introduced.",
+      "Candidate B contributed its VM apply/observer drill results and equivalence-contract observations only; its fail-open recovery scan and text-tar safety checks are rejected."
     ]
   },
   "productionEntrypoints": [
@@ -180,5 +183,55 @@
     "helpFixtures": "/tmp/rxa-full-zig-evidence/fz00/help",
     "finalEvidenceDirectory": "docs/full-zig/acceptance.md + /mnt/storage/rxa-full-zig (raw logs)",
     "applyMatrix": "104 PASS before runtime fix; runtime recovery 4 PASS after fix; final rerun pending"
+  },
+  "convergence": {
+    "keyRotation": {
+      "source": "main 49b9d47 python/rill_xray_agent/rillml_artifact.py",
+      "nativeModule": "zig/src/rillml_consumer.zig",
+      "anchors": {
+        "rillml-examples-2026-001": "29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e",
+        "rillml-examples-2026-002": "20ca447b4659b7f7fd8ae1eb3f74f4f6320c51b6c192857d6c54d921186eaf31"
+      },
+      "rules": [
+        "Trust is resolved from the signed publisherKeyId against a pinned table; unknown ids fail closed before any signature work.",
+        "Each publisher id is bound to exactly one key: no key enumeration, no index-supplied key, no SHA256-as-signature.",
+        "The id/key that validated the index is passed to the runtime handshake probe instead of a hard-coded default.",
+        "Fixture overrides require build-time rillml-test-hooks and can never move the production trust root."
+      ],
+      "pythonReferenceKept": "python/rill_xray_agent/rillml_artifact.py + tests/test_rillml_artifact.py carry main's rotation fix; python/ is reference-only and never shipped."
+    },
+    "ciRootCauses": {
+      "emptySpool": "native apply is the production executor: empty spool returns {schemaVersion,status:blocked,blockedBy:[no_pending_request],committedAtEpochSeconds} with rc=0 and zero state/spool mutation; the retired exit code 78 assertion is replaced and rejections keep null request columns.",
+      "rillmlFallback": "fallback:null is the intended post-Python contract; the equivalence test asserts both exact values and full equivalence of every other field.",
+      "pid1Elf": "the PID1 suite verified ELF via file/readelf, neither of which exists in the minimal target image; it now reads magic/class/machine with od and checks the implementation.json digest.",
+      "qemuJson": "QEMU install gates parsed compact JSON with whitespace-sensitive grep; they now parse implementation.json and the ELF header as data.",
+      "payloadBudget": "the budget covered four entrypoints and silently skipped the unsuffixed CLI binary; it now covers all ten entries with a measured 53,842,416 B x86_64 total against a 60 MiB ceiling (per-binary cap unchanged at 8 MiB).",
+      "historyHygiene": "blob 00bf4d3749d0 is not reachable from any current ref; a full clone of all heads/tags passes the scanner. Treated as a since-deleted branch at the failing run; the final head CI run is authoritative."
+    },
+    "frozenDistribution": {
+      "zigVersion": "0.17.1",
+      "optimize": "ReleaseSafe",
+      "triples": [
+        "x86_64-linux-musl",
+        "aarch64-linux-musl",
+        "arm-linux-musleabihf"
+      ],
+      "entrypointsPerTarget": 10,
+      "bundleSha256": "a33d7988fb93e3c57fb927f14c40a760911aa302d6383f4f22950bf355c05ed8",
+      "manifestFiles": 86,
+      "buildCommit": "8b8a3d59d228f891d7337fb414c97d09840cab21",
+      "pythonInBundle": false
+    },
+    "verification": [
+      "zig build test: 60 total, 58 pass / 2 skip.",
+      "tests/zig_equivalence: 11 passed (empty spool + rillmlStatus contract included).",
+      "tests/test_rillml_native_consumer.py: 19 passed / 6 subtests with the isolated hook build, including unknown-publisher and rotated-id negatives.",
+      "scripts/verify_rillml_remote.py --expect-libc gnu: real v1.5.3 signed index verified with publisherKeyId rillml-examples-2026-001 and 19,609,744 B prebuilt consumed.",
+      "Root lifecycle on the frozen x86_64 payload: real signed install with handshake probe (runtime 1.5.3, capabilities present), status verified, rollback fails closed with rillmlNoRollback when absent.",
+      "Frozen bundle install through the real bootstrap with pinned helper SHA: helper bundle verification, payload verification, static install verify, then staged tree = 10 native ELFs, 0 .py files, no python payload directory.",
+      "Staged native runtime + CLI over the real socket: health=ready, canObserve/canRecommend true, canApply false, empty rootTransactions.",
+      "Clean export: 53 isolated Python modules, schemas, xray integration, no-build gate, project memory, package tree and package sums all pass; canonical manifest --check and public-history hygiene pass in a full clone of every ref.",
+      "Not verified here (no Docker/QEMU in this sandbox): systemd PID1 Debian/Ubuntu acceptance, ARM QEMU execution, and the one-time 60-minute load on the frozen runtime; these run in CI on the pushed head."
+    ]
   }
 }

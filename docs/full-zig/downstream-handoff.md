@@ -112,3 +112,24 @@ assertions themselves.
 - Overall status is therefore `AGENT_NATIVE_READY /
   DOWNSTREAM_INTEGRATION_BLOCKED` until the helper-pin and observer call-site
   changes above are reviewed and applied by the downstream owner.
+
+## 4. Re-check on 2026-12-16 (convergence round)
+
+Read-only re-check against downstream `main` at
+`9560f394f6d4bf02b9faf420590ac4ca0d2773a6` (GitHub contents API, nothing
+written downstream):
+
+| Item | Observed | Status |
+|---|---|---|
+| `repository_files/rill_integration/RILL_CANONICAL_PIN.json` | schemaVersion 1, `canonicalCommit` a3e929b, `canonicalDigest`, **no `nativeHelpers` map** | unchanged, still needs the helper pin |
+| `install.sh` `rxa_release_bundle_install()` | verifies the bundle SHA, then `tar -xzf` **before** running the in-bundle bootstrap; exports only `RILL_XRAY_AGENT_BUNDLE_FILE`/`_SHA256` | must become verify-helper → verify-bundle → extract |
+| `install.sh` Python observer calls | lines 1289, 1295, 1400 still invoke `$(rxa_agent_dir)/scripts/rill_xray_agent_observe.py` | that file is no longer shipped; must call the native observer |
+| Release assets | bundle + `SHA256SUMS` only; no per-triple `rill-xray-agent-install` | needs the three helper assets before a new pin can be published |
+
+Consequence: merging this candidate into `main` would update the canonical
+payload while the downstream host still boots the removed Python observer, so
+the automatic sync must not run until the downstream owner applies §1.1/§1.2.
+Release order that is safe: publish helper assets + pin (downstream) → activate
+`nativeHelpers` in `rxa_release_bundle_install()` → switch the observer call
+sites → then sync the canonical payload.
+

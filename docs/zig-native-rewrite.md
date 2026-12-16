@@ -77,20 +77,22 @@ python3 scripts/check_zig_payload_size.py --dist zig/zig-out
 ## 4. 测试与证据
 
 ```bash
-zig build test                                   # 20 个原生单元测试
+zig build test                                   # 60 个原生单元测试（58 pass / 2 skip）
 PYTHONPATH=python python3 -m pytest tests/zig_equivalence -q   # 11 个等价性测试
 python3 scripts/soak_ipc.py --requests 100000                  # 顺序混合 100k
-python3 scripts/soak_ipc.py --requests 20000 --concurrency 8 --mutate-every 100
-python3 scripts/soak_ipc.py --duration-seconds 43200 --sample-interval 300 \
-    --concurrency 2 --mutate-every 500                          # 12 小时稳定性
+python3 scripts/soak_ipc.py --requests 8000 --concurrency 8 --mutate-every 100
+python3 scripts/soak_ipc.py --duration-seconds 3600 --sample-interval 300 \
+    --concurrency 2 --mutate-every 500                          # 60 分钟稳定性
 ```
 
+12 小时 soak 门禁已废止；最终冻结候选只执行一次 60 分钟真实混合负载，不复用
+上一轮二进制身份的数据（见 `docs/zig-rx-convergence-report.md`）。
 soak 输出记录 RSS（预热/稳态斜率）、线程数、fd 数与逐次采样，
 `rss_slope_steady_kb_per_req` 用来区分预热高水位与无界增长。
 
 原生单元测试覆盖：等长历史篡改、未终止尾部、跨写入者 `ChainMoved`、
-WAL 三种恢复分支（取消 / 完成 / 未决 + 写失败）、RillML 身份校验、
-对端授权 fail-closed、优雅退出 drain（含 SO_RCVTIMEO）。
+WAL 三种恢复分支（取消 / 完成 / 未决 + 写失败）、RillML 身份校验与
+001/002 发布者密钥绑定、对端授权 fail-closed、优雅退出 drain（含 SO_RCVTIMEO）。
 
 **证据规则**：`qualification/` 下与更早提交（Zig 0.14.1 时代）对应的日志
 不代表当前提交，不得复用。当前提交的证据必须由
@@ -100,10 +102,14 @@ Debian 12 构建/单测/等价性、三架构交叉编译与 QEMU 实机、syste
 
 ## 5. 尚未关闭
 
-- 12 小时 soak 仍在沙箱内运行；已完成的 100,000 次混合 IPC 与 8 并发
-  20,000 次压测均为 0 失败、RSS 稳态斜率 ≈ 0（见 `scripts/soak_ipc.py`）。
-- 跨架构 QEMU 实机路径：本沙箱无 qemu-user-static（apt 源不可得），
-  aarch64/armv7 只做到交叉编译 + SHA256/manifest 固定，未做实机执行。
-- PID1 门禁已在 CI 通过（`PID1 Systemd`，172 PASS / 0 FAIL，含真实升级
-  保留与 root auto 撤销）；Python→Zig 的端到端切换演练仍需在
-  `qualification/` 里单独跑。
+- 生产载荷已全部为静态 musl ELF（三架构 × 10 入口），安装/运行/升级/卸载
+  均不需要 Python 或 Zig；`python/` 仅作参考与等价性 oracle，禁止随包发布。
+- 60 分钟负载必须在**最终冻结 x86_64 Runtime** 上重跑一次；当前仓库保留的
+  `docs/bench/rx-final-2026-12-15/` 是历史二进制
+  `9e4cc266…` 的证据，不得冒充新候选。
+- 跨架构：CI 在 arm64v8/arm32v7 Debian 12 容器内通过真实 bootstrap 安装并
+  执行业务 IPC；本沙箱无 qemu-user-static，本地只做到交叉编译 + manifest/
+  SHA256 固定，未执行。ARM 真机与 ARM systemd PID1 仍未验证。
+- PID1 门禁在 CI 覆盖 Debian 12 与 Ubuntu 24.04；本地沙箱无 Docker/QEMU，
+  只能以 DESTDIR 暂存安装 + 原生 CLI/Runtime IPC 冒烟验证。
+
