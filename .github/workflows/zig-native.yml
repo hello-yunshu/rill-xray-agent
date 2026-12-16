@@ -124,6 +124,16 @@ jobs:
           python3 scripts/verify_zig_distribution.py --commit "$GITHUB_SHA" \
             --assets integrations/xray_bash_onekey/assets/zig \
             --bundle "$BUNDLE_REL" --sha-file /tmp/bundle.sha
+      - name: Publish the built distribution for freeze verification
+        if: matrix.name == 'debian12'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: zig-distribution
+          path: |
+            integrations/xray_bash_onekey/assets/zig
+            integrations/xray_bash_onekey/CANONICAL_MANIFEST.json
+            ${{ env.BUNDLE_REL }}
+          retention-days: 7
       - name: Run the real bundle install + PID1 suite
         run: |
           set -euo pipefail

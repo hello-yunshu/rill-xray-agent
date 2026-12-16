@@ -1533,7 +1533,7 @@ test "root txn recovery without a restart callback stays fail-closed" {
     const host = try TestHost.init(a);
     defer host.deinit();
     var tx = host.txn();
-    const w = try seedIntermediate(&host, a, "d-no-restart", "applied");
+    const w = try seedIntermediate(host, a, "d-no-restart", "applied");
     const recovered = try tx.recoverAll();
     defer {
         for (recovered) |n| a.free(n);
@@ -1561,7 +1561,7 @@ test "root txn recovery restarts the service with the restored bytes once" {
     defer host.deinit();
     var tx = host.txn();
     tx.setRecoveryRestart(TestHost.restartCtx, host);
-    const w = try seedIntermediate(&host, a, "d-recover-restart", "applied");
+    const w = try seedIntermediate(host, a, "d-recover-restart", "applied");
     try host.assertFile(host.live, "new");
     const recovered = try tx.recoverAll();
     defer {
@@ -1597,7 +1597,7 @@ test "root txn recovery restart failure keeps rollbackUnverified" {
     host.restart_ok = false;
     var tx = host.txn();
     tx.setRecoveryRestart(TestHost.restartCtx, host);
-    _ = try seedIntermediate(&host, a, "d-recover-fail", "applied");
+    _ = try seedIntermediate(host, a, "d-recover-fail", "applied");
     const recovered = try tx.recoverAll();
     defer {
         for (recovered) |n| a.free(n);

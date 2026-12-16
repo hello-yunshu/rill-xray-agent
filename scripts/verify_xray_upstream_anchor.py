@@ -12,18 +12,27 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PROVENANCE = ROOT / "PROVENANCE" / "upstream.json"
-BEGIN = b"# BEGIN RILL XRAY AGENT INTEGRATION"
-END = b"# END RILL XRAY AGENT INTEGRATION"
+REGIONS = {
+    "install.sh#RILL_XRAY_AGENT_INTEGRATION": (
+        b"# BEGIN RILL XRAY AGENT INTEGRATION",
+        b"# END RILL XRAY AGENT INTEGRATION",
+    ),
+    "install.sh#RILL_XRAY_AGENT_RELEASE_SURFACE": (
+        b"# BEGIN RILL XRAY AGENT RELEASE SURFACE",
+        b"# END RILL XRAY AGENT RELEASE SURFACE",
+    ),
+}
 
 
-def host_surface(blob: bytes) -> bytes:
+def host_surface(blob: bytes, name: str) -> bytes:
+    begin, end = REGIONS[name]
     blob = blob.replace(b"\r\n", b"\n")
-    start = blob.find(BEGIN)
-    end_marker = END + b"\n"
-    end = blob.find(end_marker, start)
-    if start < 0 or end < 0:
-        raise SystemExit("Xray Host Contract markers are missing")
-    return blob[start : end + len(end_marker)]
+    start = blob.find(begin)
+    end_marker = end + b"\n"
+    end_at = blob.find(end_marker, start)
+    if start < 0 or end_at < 0:
+        raise SystemExit(f"Xray Host Contract markers are missing: {name}")
+    return blob[start : end_at + len(end_marker)]
 
 
 def canonical_contract_payload(contract: dict) -> bytes:
@@ -67,11 +76,27 @@ def main() -> int:
             contract = json.loads(response.read())
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
         raise SystemExit(f"unable to verify Xray Host Contract: {exc}") from exc
-    expected_surface = contract.get("hostOwnedFiles", {}).get("install.sh#RILL_XRAY_AGENT_INTEGRATION")
-    actual_surface = hashlib.sha256(host_surface(blob)).hexdigest()
+    schema = contract.get("schemaVersion")
+    semantic = contract.get("semanticVersion")
+    if (schema, semantic) not in {(1, 1), (2, 2)}:
+        raise SystemExit(f"unsupported Xray Host Contract: schema={schema} semantic={semantic}")
+    surfaces = contract.get("hostOwnedFiles")
+    expected_names = (
+        {"install.sh#RILL_XRAY_AGENT_INTEGRATION"}
+        if schema == 1
+        else set(REGIONS)
+    )
+    if not isinstance(surfaces, dict) or set(surfaces) != expected_names:
+        raise SystemExit(f"Xray Host Contract surfaces mismatch for schema {schema}")
+    surfaces_ok = all(
+        surfaces[name] == hashlib.sha256(host_surface(blob, name)).hexdigest()
+        for name in sorted(expected_names)
+    )
     actual_contract_digest = hashlib.sha256(canonical_contract_payload(contract)).hexdigest()
-    if expected_surface != actual_surface or actual_contract_digest != host_digest or contract.get("digest") != host_digest:
+    if not surfaces_ok or actual_contract_digest != host_digest or contract.get("digest") != host_digest:
         raise SystemExit("Xray Host Contract does not match the reviewed install.sh source")
+    if anchor.get("hostContractSchema") not in (None, schema):
+        raise SystemExit("Xray Host Contract schema drifted from the provenance anchor")
     print(json.dumps({"repository": anchor["repository"], "commit": commit,
                       "path": path, "blob": actual, "hostContractDigest": host_digest}, sort_keys=True))
     print("PASS: reviewed Xray host-owned install surface is byte-anchored")
