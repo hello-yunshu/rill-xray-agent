@@ -78,6 +78,17 @@ jobs:
           unexpected=$(git diff --name-only | while IFS= read -r path; do [[ "$path" =~ $allowed ]] || echo "$path"; done)
           [[ -z "$unexpected" ]] || { echo "unexpected files in automated Agent sync:" >&2; echo "$unexpected" >&2; exit 1; }
           digest='${{ steps.drift.outputs.host_contract_digest }}'
+          # C01: one live automation PR at a time. A newer contract supersedes
+          # older automation PRs instead of leaving parallel branches behind.
+          gh pr list --repo "${AGENT_REPO}" --state open --limit 100 \
+            --json number,headRefName \
+            --jq '.[] | select(.headRefName | startswith("automation/sync-xray-host-contract-")) | "\(.number) \(.headRefName)"' |
+          while read -r number branch; do
+            [[ -n "${number}" ]] || continue
+            [[ "${branch}" == automation/sync-xray-host-contract-${digest}-* ]] && continue
+            echo "closing superseded host-contract PR #${number} (${branch})"
+            gh pr close "${number}" --repo "${AGENT_REPO}" --delete-branch || true
+          done
           existing=$(gh pr list --repo "${AGENT_REPO}" --state open --json number,headRefName \
             --jq ".[] | select(.headRefName | startswith(\"automation/sync-xray-host-contract-${digest}-\")) | .number" | head -n 1)
           if [[ -n "$existing" ]]; then
@@ -103,3 +114,23 @@ jobs:
           if ! gh pr merge "${pr_url##*/}" --repo "${AGENT_REPO}" --auto --squash; then
             echo "AWAITING_MERGE_POLICY"
           fi
+
+      - name: Prune merged or abandoned automation branches
+        if: always() && steps.drift.outputs.changed != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_AUTOMATION_TOKEN || github.token }}
+          AGENT_REPO: hello-yunshu/rill-xray-agent
+        run: |
+          set -euo pipefail
+          open_branches=$(gh pr list --repo "${AGENT_REPO}" --state open --limit 100 \
+            --json headRefName --jq '.[].headRefName')
+          gh api "repos/${AGENT_REPO}/git/matching-refs/heads/automation/sync-xray-host-contract" \
+            --jq '.[].ref' | sed 's#^refs/heads/##' |
+          while read -r branch; do
+            [[ -n "${branch}" ]] || continue
+            if grep -Fxq "${branch}" <<<"${open_branches}"; then
+              continue
+            fi
+            echo "deleting abandoned automation branch ${branch}"
+            gh api -X DELETE "repos/${AGENT_REPO}/git/refs/heads/${branch}" || true
+          done
