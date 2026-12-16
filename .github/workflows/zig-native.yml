@@ -404,3 +404,65 @@ jobs:
             journalctl -u rill-xray-agent-runtime.service --no-pager | tail -20
           '
           docker stop "$container" || true
+
+  xray-systemd-apply:
+    # A02: the production executor must drive a REAL Xray under REAL systemd:
+    # legal candidate -> xray run -test -> systemctl restart -> data plane
+    # change -> commit, then a crash after the new config is live must be
+    # recovered (old bytes + old generation + real restart back), and a failed
+    # recovery restart must stay fail-closed.
+    name: Real Xray + systemd apply/recovery (debian12 PID1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Install Zig ${{ env.ZIG_VERSION }}
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz \
+            "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+      - name: Build the canonical distribution bundle from THIS commit
+        run: |
+          set -euo pipefail
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig \
+            OUT_DIR="$PWD/integrations/xray_bash_onekey/assets/zig" \
+            bash scripts/build_zig_targets.sh
+          python3 scripts/sync_xray_payload.py
+          python3 scripts/verify_zig_distribution.py --commit "$GITHUB_SHA" \
+            --assets integrations/xray_bash_onekey/assets/zig \
+            --bundle "$BUNDLE_REL" --sha-file /tmp/bundle.sha
+      - name: Build systemd PID1 image
+        run: docker build -t rill-xray-a02 --build-arg BASE=debian:12 ci/pid1
+      - name: Install the canonical bundle through the real bootstrap
+        run: |
+          set -euo pipefail
+          docker run -d --name xraya02 --privileged \
+            --mount "type=bind,src=$PWD,dst=/repo,ro" \
+            rill-xray-a02 /sbin/init
+          trap 'docker rm -f xraya02 >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            if docker exec xraya02 bash -lc 'test -S /run/systemd/private' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          echo "==> PID1: $(docker exec xraya02 bash -c 'ps -p 1 -o comm=')"
+          HELPER_SHA=$(sha256sum "integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" | awk '{print $1}')
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$(cat /tmp/bundle.sha)" \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            -e RILL_XRAY_AGENT_HELPER_FILE="/repo/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" \
+            -e RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA" \
+            -e EXPECT_COMMIT="$GITHUB_SHA" \
+            xraya02 bash /repo/qualification/zig-install.sh
+      - name: Real Xray apply + crash recovery acceptance
+        run: |
+          set -euo pipefail
+          docker exec -e REPO=/repo xraya02 python3 /repo/qualification/xray-systemd-apply.py
+      - name: Collect diagnostics on failure
+        if: failure()
+        run: |
+          docker exec xraya02 bash -lc 'systemctl status xray --no-pager || true; journalctl -u rill-xray-agent-apply.service --no-pager | tail -40 || true; journalctl -u xray --no-pager | tail -30 || true' || true
+
