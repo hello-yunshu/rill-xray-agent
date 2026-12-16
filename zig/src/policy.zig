@@ -269,11 +269,11 @@ pub const AutoPolicy = struct {
         if (!self.integrity_valid) return error.AutoPolicyIntegrity;
     }
 
-    fn processedKind(self: *AutoPolicy, kind: []const u8) !*util.ObjectMap {
+    fn processedKind(self: *AutoPolicy, kind: []const u8) !*std.json.ObjectMap {
         const processed = self.state.object.getPtr("processedOutcomes").?;
-        if (processed.object.getPtr(kind)) |m| return m;
+        if (processed.object.getPtr(kind)) |m| return &m.object;
         try util.put(processed, kind, util.objAlloc(util.scratch()));
-        return processed.object.getPtr(kind).?;
+        return &processed.object.getPtr(kind).?.object;
     }
 
     pub fn recordApply(self: *AutoPolicy, recommendation_id: []const u8, outcome_id: ?[]const u8) !void {
@@ -281,7 +281,7 @@ pub const AutoPolicy = struct {
         const now = self.clock();
         const applied = try self.processedKind("applied");
         if (outcome_id) |oid| {
-            if (applied.object.contains(oid)) return;
+            if (applied.contains(oid)) return;
         }
         try self.state.object.put(util.scratch(), "lastAutoAtEpochSeconds", .{ .integer = now });
         const lbr = self.state.object.getPtr("lastByRecommendation").?;
@@ -297,7 +297,7 @@ pub const AutoPolicy = struct {
         if (!(util.getBool(self.state, "fuseOpen") orelse false)) {
             try self.state.object.put(util.scratch(), "consecutiveRollbacks", .{ .integer = 0 });
         }
-        if (outcome_id) |oid| try applied.object.put(util.scratch(), oid, .{ .integer = now });
+        if (outcome_id) |oid| try applied.put(util.scratch(), oid, .{ .integer = now });
         try self.persist();
     }
 
@@ -306,7 +306,7 @@ pub const AutoPolicy = struct {
         const now = self.clock();
         const rolled = try self.processedKind("rolledBack");
         if (outcome_id) |oid| {
-            if (rolled.object.contains(oid)) return;
+            if (rolled.contains(oid)) return;
         }
         const cur = (util.getInt(self.state, "consecutiveRollbacks") orelse 0) + 1;
         try self.state.object.put(util.scratch(), "consecutiveRollbacks", .{ .integer = cur });
@@ -315,7 +315,7 @@ pub const AutoPolicy = struct {
             try self.state.object.put(util.scratch(), "fuseOpenedAtEpochSeconds", .{ .integer = now });
             try self.state.object.put(util.scratch(), "fuseAcknowledged", .{ .bool = false });
         }
-        if (outcome_id) |oid| try rolled.object.put(util.scratch(), oid, .{ .integer = now });
+        if (outcome_id) |oid| try rolled.put(util.scratch(), oid, .{ .integer = now });
         try self.persist();
     }
 

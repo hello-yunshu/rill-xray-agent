@@ -363,7 +363,9 @@ class CommittedBundleTest(unittest.TestCase):
                 self.assertIn(name, members)
                 self.assertEqual(hashlib.sha256(members[name]).hexdigest(), entry['sha256'])
                 self.assertIn(entry['name'], validator.PRODUCTION_ENTRYPOINTS)
-            self.assertNotIn(f'assets/zig/{triple}/bin/rill-xray-agent-apply', members)
+            shipped = {f"assets/zig/{triple}/bin/{name}" for name in validator.PRODUCTION_ENTRYPOINTS}
+            present = {name for name in members if name.startswith(f"assets/zig/{triple}/bin/")}
+            self.assertEqual(present, shipped)
 
 
 if __name__ == '__main__':

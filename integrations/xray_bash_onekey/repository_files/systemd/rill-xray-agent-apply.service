@@ -6,6 +6,9 @@ Description=Rill Xray Agent constrained route mutation executor (root oneshot)
 # new request. A ConditionPathExists would block claim-only recovery.
 After=local-fs.target
 [Service]
+# Host identity lives in the integration tree only (never in the ELF/payload).
+Environment=RILL_XRAY_HOST_ROOT=/etc/idleleo
+Environment=RILL_MANAGED_CONFIG=/etc/idleleo/conf/xray/config.json
 Type=oneshot
 User=root
 Group=root

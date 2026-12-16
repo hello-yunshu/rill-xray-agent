@@ -13,7 +13,15 @@ pub const route = @import("route.zig");
 pub const doctor = @import("doctor.zig");
 pub const rillml = @import("rillml.zig");
 pub const runtime_service = @import("runtime_service.zig");
+pub const proc = @import("proc.zig");
+pub const root_txn = @import("root_txn.zig");
+pub const route_compiler = @import("route_compiler.zig");
+pub const topology = @import("topology.zig");
 pub const apply = @import("apply.zig");
+pub const observer = @import("observer.zig");
+pub const verify = @import("verify.zig");
+pub const inspect = @import("inspect.zig");
+pub const rillml_lifecycle = @import("rillml_lifecycle.zig");
 
 test {
     _ = util;
@@ -31,5 +39,13 @@ test {
     _ = doctor;
     _ = rillml;
     _ = runtime_service;
+    _ = proc;
+    _ = root_txn;
+    _ = route_compiler;
+    _ = topology;
     _ = apply;
+    _ = observer;
+    _ = verify;
+    _ = inspect;
+    _ = rillml_lifecycle;
 }

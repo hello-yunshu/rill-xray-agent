@@ -10,7 +10,7 @@ by cross-repository automation; audit-only provenance is deliberately excluded.
 
 The distribution bundle is self-sufficient: it carries ``assets/zig/<triple>``
 for the three supported targets (exact whitelist: ``manifest.json``,
-``SHA256SUMS`` and the four production entrypoints). Without it the installer's
+``SHA256SUMS`` and the nine production entrypoints). Without it the installer's
 default Zig implementation could never be installed from a real download, so
 the bundle contents are verified member-by-member here.
 
@@ -33,7 +33,13 @@ REPO_FILES = INTEGRATION / "repository_files"
 ASSETS_DIR = INTEGRATION / "assets"
 BUNDLE_NAME = "rill-xray-agent-xray-bundle.tar.gz"
 MANIFEST = INTEGRATION / "CANONICAL_MANIFEST.json"
-BUNDLE_EXCLUDE = {"rill_xray_agent_bootstrap.sh"}
+BUNDLE_EXCLUDE = {
+    "rill_xray_agent_bootstrap.sh",
+    # Legacy interpreter artifacts: build-time/test references only. They are
+    # never shipped, so a production host needs no Python.
+    "rill_xray_agent_observe.py",
+    "native_payload_check.py",
+}
 BUNDLE_TOPS = ("rill_payload", "scripts", "systemd")
 CANONICAL_METADATA_PREFIXES = (
     "source/PROVENANCE/",
@@ -49,10 +55,15 @@ CANONICAL_DERIVED_PATHS = frozenset({
 # Native payload contract (shared with the shipped validator).
 NATIVE_TRIPLES = ("x86_64-linux-musl", "aarch64-linux-musl", "arm-linux-musleabihf")
 NATIVE_ENTRYPOINTS = (
+    "rill-xray-agent",
     "rill-xray-agent-agent",
+    "rill-xray-agent-apply",
     "rill-xray-agent-auto-evaluate",
+    "rill-xray-agent-inspect",
+    "rill-xray-agent-observe",
     "rill-xray-agent-root-policy",
     "rill-xray-agent-runtime",
+    "rill-xray-agent-verify",
 )
 NATIVE_META = ("manifest.json", "SHA256SUMS")
 NATIVE_BUNDLE_PREFIX = "assets/zig"
@@ -72,8 +83,6 @@ def native_root(triple: str) -> Path:
 
 # Top-level source dirs that must be byte-identical to their payload mirrors.
 MIRROR_PAIRS = [
-    (ROOT / "python" / "rill_xray_agent", REPO_FILES / "rill_payload/python/rill_xray_agent"),
-    (ROOT / "bin", REPO_FILES / "rill_payload/bin"),
     (ROOT / "config", REPO_FILES / "rill_payload/config"),
     (ROOT / "systemd", REPO_FILES / "rill_payload/systemd"),
 ]

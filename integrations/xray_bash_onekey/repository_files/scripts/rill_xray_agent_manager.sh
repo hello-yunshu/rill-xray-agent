@@ -5,6 +5,8 @@ RILL_XRAY_AGENT_HOME=${RILL_XRAY_AGENT_HOME:-/etc/rill-xray-agent}
 RILL_XRAY_AGENT_CONFIG=${RILL_XRAY_AGENT_CONFIG:-${RILL_XRAY_AGENT_HOME}/config.json}
 RILL_XRAY_AGENT_STATUS=${RILL_XRAY_AGENT_STATUS:-/var/lib/rill-xray-agent-xray/status/xray-observation.json}
 RILL_XRAY_AGENT_CLI=${RILL_XRAY_AGENT_CLI:-/opt/rill-xray-agent/bin/rill-xray-agent}
+# Interpreter-free JSON/socket probe (replaces inline python3 in this script).
+RILL_XRAY_AGENT_INSPECT=${RILL_XRAY_AGENT_INSPECT:-/opt/rill-xray-agent/bin/rill-xray-agent-inspect}
 # P0-8: root-authoritative execution-policy helper. The Xray manager (running
 # as root) invokes this for EVERY authority-relevant transition: mode change,
 # routeStage change, auto confirm/revoke, safe-disable, fuse acknowledge and
@@ -43,29 +45,14 @@ rxa_config_init() {
       > "$RILL_XRAY_AGENT_CONFIG"
 }
 
+rxa_inspect() { "$RILL_XRAY_AGENT_INSPECT" "$@"; }
+
 rxa_get() {
-    python3 - "$RILL_XRAY_AGENT_CONFIG" "$1" <<'PY'
-import json,sys
-value=json.load(open(sys.argv[1])).get(sys.argv[2],'')
-if isinstance(value,bool):
-    print('true' if value else 'false')
-else:
-    print(value)
-PY
+    rxa_inspect get "$RILL_XRAY_AGENT_CONFIG" "$1"
 }
 
 rxa_set() {
-    python3 - "$RILL_XRAY_AGENT_CONFIG" "$1" "$2" <<'PY'
-import json,os,sys,tempfile
-path,key,value=sys.argv[1:]
-data=json.load(open(path))
-data[key]={'true':True,'false':False}.get(value,value)
-fd,tmp=tempfile.mkstemp(prefix='.config.',dir=os.path.dirname(path))
-with os.fdopen(fd,'w') as stream:
-    json.dump(data,stream,sort_keys=True,separators=(',',':'))
-    stream.write('\n');stream.flush();os.fsync(stream.fileno())
-os.chmod(tmp,0o640);os.replace(tmp,path)
-PY
+    rxa_inspect set "$RILL_XRAY_AGENT_CONFIG" "$1" "$2"
 }
 
 rxa_runtime() {
@@ -111,23 +98,27 @@ rxa_rillml_status_display() {
         printf '%s\n' "$(gettext "RillML 状态读取失败（需要 root 权限）")"
         return 1
     }
-    python3 - "${out}" <<'PY'
-import json,sys
-try:
-    d=json.loads(sys.argv[1]); d=d.get('result') or d
-except Exception:
-    print('RillML 状态读取失败'); sys.exit(0)
-cur=d.get('current') or {}
-rb=d.get('rollback') or {}
-plat=d.get('platform') or {}
-if d.get('supported'):
-    print('RillML: %s' % ('已启用' if d.get('available') else '未安装'))
-    print('  目标平台: %s/%s/%s' % (plat.get('os','?'),plat.get('arch','?'),plat.get('libc','?')))
-    print('  已激活版本: %s' % (cur.get('version') or '-'))
-    print('  回滚可用: %s' % (rb.get('version') or '-'))
-else:
-    print('RillML: 不支持 (%s)' % (d.get('unavailableReason') or '?'))
-PY
+    local supported available cur_ver rb_ver plat_os plat_arch plat_libc reason
+    supported=$(printf '%s' "$out" | rxa_inspect result-get supported 2>/dev/null) || supported=""
+    if [[ "$supported" == true ]]; then
+        available=$(printf '%s' "$out" | rxa_inspect result-get available 2>/dev/null) || available=false
+        cur_ver=$(printf '%s' "$out" | rxa_inspect result-get current.version 2>/dev/null) || cur_ver=""
+        rb_ver=$(printf '%s' "$out" | rxa_inspect result-get rollback.version 2>/dev/null) || rb_ver=""
+        plat_os=$(printf '%s' "$out" | rxa_inspect result-get platform.os 2>/dev/null) || plat_os="?"
+        plat_arch=$(printf '%s' "$out" | rxa_inspect result-get platform.arch 2>/dev/null) || plat_arch="?"
+        plat_libc=$(printf '%s' "$out" | rxa_inspect result-get platform.libc 2>/dev/null) || plat_libc="?"
+        if [[ "$available" == true ]]; then
+            printf 'RillML: %s\n' "$(gettext "已启用")"
+        else
+            printf 'RillML: %s\n' "$(gettext "未安装")"
+        fi
+        printf '  %s: %s/%s/%s\n' "$(gettext "目标平台")" "${plat_os:-?}" "${plat_arch:-?}" "${plat_libc:-?}"
+        printf '  %s: %s\n' "$(gettext "已激活版本")" "${cur_ver:--}"
+        printf '  %s: %s\n' "$(gettext "回滚可用")" "${rb_ver:--}"
+    else
+        reason=$(printf '%s' "$out" | rxa_inspect result-get unavailableReason 2>/dev/null) || reason="?"
+        printf 'RillML: %s (%s)\n' "$(gettext "不支持")" "${reason:-?}"
+    fi
 }
 
 rxa_rillml_install() {
@@ -207,13 +198,7 @@ rxa_root_policy_ok() {
     if [[ -x "$helper" ]]; then
         local out
         out=$("$helper" status 2>/dev/null) || return 1
-        python3 - "$out" <<'PY' || return 1
-import json,sys
-try:
-    print(json.loads(sys.argv[1])['policy']['mode'])
-except Exception:
-    raise SystemExit(1)
-PY
+        printf '%s' "$out" | rxa_inspect stdin-get policy.mode || return 1
         return 0
     fi
     # No helper: fall back to the configured preference (never an authority).
@@ -229,13 +214,7 @@ rxa_root_policy_route_stage() {
     if [[ -x "$helper" ]]; then
         local out
         out=$("$helper" status 2>/dev/null) || return 1
-        python3 - "$out" <<'PY' || return 1
-import json,sys
-try:
-    print(json.loads(sys.argv[1])['policy']['routeStage'])
-except Exception:
-    raise SystemExit(1)
-PY
+        printf '%s' "$out" | rxa_inspect stdin-get policy.routeStage || return 1
         return 0
     fi
     # No helper: fall back to the configured preference (never an authority).
@@ -471,14 +450,8 @@ rxa_verify_runtime_mode() {
     # false in EVERY mode; a missing answer or a dead Runtime fails the check.
     local expected=${1:-} payload got expected_ra expected_ba
     payload=$(rxa_runtime config 2>/dev/null) || return 1
-    read -r got expected_ra expected_ba <<<"$(printf '%s' "$payload" | python3 -c 'import json,sys
-try:
-    d=json.load(sys.stdin)
-    d=d.get("result") or d
-    print(d.get("mode","?"),d.get("routeAssistEnabled","?"),d.get("boundedAutoAllowed","?"))
-except Exception:
-    print("? ? ?")')"
-    [[ "$got" == "$expected" && "$expected_ra" == "False" && "$expected_ba" == "False" ]]
+    read -r got expected_ra expected_ba <<<"$(printf '%s' "$payload" | rxa_inspect result-get mode routeAssistEnabled boundedAutoAllowed 2>/dev/null)"
+    [[ "$got" == "$expected" && "$expected_ra" == "false" && "$expected_ba" == "false" ]]
 }
 
 rxa_observe_valid() {
@@ -486,22 +459,13 @@ rxa_observe_valid() {
     # Never mutates state: used by the target-state matcher to decide whether
     # a same-mode call is a true no-op.
     local status=${RILL_XRAY_AGENT_STATUS:-/var/lib/rill-xray-agent-xray/status/xray-observation.json}
-    python3 - "$status" <<'PY' || return 1
-import json,sys,time
-try:
-    data=json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(1)
-now=time.time()
-assert data.get('capturedAtEpochSeconds',0) >= now - 3700, 'observation.stale'
-assert 'xrayConfig' in data and 'services' in data, 'observation.invalid-structure'
-PY
+    rxa_inspect observe-valid "$status"
 }
 
 rxa_observe_fresh() {
     # Refresh the persisted observation from the live observer and validate it.
-    local observer=${RILL_XRAY_AGENT_OBSERVER:-$RILL_XRAY_AGENT_HOME/scripts/rill_xray_agent_observe.py}
-    python3 "$observer" >/dev/null 2>&1 || return 1
+    local observer=${RILL_XRAY_AGENT_OBSERVER:-/opt/rill-xray-agent/bin/rill-xray-agent-observe}
+    "$observer" >/dev/null 2>&1 || return 1
     rxa_observe_valid
 }
 
@@ -649,20 +613,11 @@ rxa_status_json() {
     local runtime=false agent=false
     rxa_systemctl is-active --quiet rill-xray-agent-runtime.service && runtime=true
     rxa_systemctl is-active --quiet rill-xray-agent-agent.service && agent=true
-    python3 - "$RILL_XRAY_AGENT_CONFIG" "$runtime" "$agent" <<'PY'
-import json,sys
-data=json.load(open(sys.argv[1]))
-print(json.dumps({
-    'schemaVersion':1,
-    'installed':True,
-    'mode':data['mode'],
-    'runtimeActive':sys.argv[2]=='true',
-    'agentActive':sys.argv[3]=='true',
-    'routeStage':data.get('routeStage','observe'),
-    'routeAssistEnabled':False,
-    'boundedAutoAllowed':False,
-},sort_keys=True))
-PY
+    local mode stage
+    mode=$(rxa_get mode 2>/dev/null); [[ -n "$mode" ]] || mode=observe-only
+    stage=$(rxa_get routeStage 2>/dev/null); [[ -n "$stage" ]] || stage=observe
+    printf '{"agentActive":%s,"boundedAutoAllowed":false,"installed":true,"mode":"%s","routeAssistEnabled":false,"routeStage":"%s","runtimeActive":%s,"schemaVersion":1}\n' \
+        "$agent" "$mode" "$stage" "$runtime"
 }
 
 rxa_mode_label() {
@@ -690,54 +645,30 @@ rxa_auto_status() {
     [[ "${cfg_ba}" == true ]] && cfg_ba=true || cfg_ba=false
     rp_mode=unknown; rp_stage=unknown; rp_auto=false; rp_epoch=0
     if rp_json=$(rxa_root_policy status 2>/dev/null); then
-        read -r rp_mode rp_stage rp_auto rp_epoch <<<"$(printf '%s' "${rp_json}" | python3 -c 'import json,sys
-try:
-    p=json.load(sys.stdin)["policy"]
-    print(p.get("mode","?"),p.get("routeStage","?"),"true" if p.get("autoConfirmed") else "false",p.get("executionEpoch","?"))
-except Exception:
-    print("? ? ? ?")')"
+        read -r rp_mode rp_stage rp_auto rp_epoch <<<"$(printf '%s' "${rp_json}" | rxa_inspect stdin-get policy.mode policy.routeStage policy.autoConfirmed policy.executionEpoch 2>/dev/null)"
     fi
     shadow_confirmed=false; shadow_stage=unknown
     if shadow_json=$(rxa_runtime auto-status 2>/dev/null); then
-        read -r shadow_confirmed shadow_stage <<<"$(printf '%s' "${shadow_json}" | python3 -c 'import json,sys
-try:
-    d=json.load(sys.stdin); d=d.get("result") or d
-    print("true" if d.get("autoConfirmed") else "false", d.get("configuredStage","?"))
-except Exception:
-    print("? ?")')"
+        read -r shadow_confirmed shadow_stage <<<"$(printf '%s' "${shadow_json}" | rxa_inspect result-get autoConfirmed configuredStage 2>/dev/null)"
     fi
     ba_released=false
     local rel=${RILL_XRAY_AGENT_RELEASE_MANIFEST:-/opt/rill-xray-agent/share/release-capabilities.json}
     if [[ -r "${rel}" ]]; then
-        ba_released=$(python3 - "${rel}" <<'PY' 2>/dev/null || printf 'false'
-import json,sys
-try:
-    print("true" if json.load(open(sys.argv[1]))["features"]["boundedAuto"]["released"] else "false")
-except Exception:
-    print("false")
-PY
-)
+        ba_released=$(rxa_inspect get "${rel}" features.boundedAuto.released 2>/dev/null || printf 'false')
         [[ "${ba_released}" == true ]] && ba_released=true || ba_released=false
     fi
     local effective=false
     if [[ "${rp_mode}" == normal && "${rp_stage}" == auto && "${rp_auto}" == true && "${ba_released}" == true ]]; then
         effective=true
     fi
-    python3 - "${cfg_stage}" "${cfg_ba}" "${rp_mode}" "${rp_stage}" "${rp_auto}" "${rp_epoch}" "${shadow_confirmed}" "${shadow_stage}" "${effective}" <<'PY'
-import json,sys
-(stage,ba,rp_mode,rp_stage,rp_auto,rp_epoch,sh_conf,sh_stage,eff)=sys.argv[1:]
-print(json.dumps({
-    'schemaVersion':1,
-    'autoStatus':{
-        'configured':{'routeStage':stage,'boundedAutoAllowed':ba=='true'},
-        'rootAuthoritative':{'mode':rp_mode,'routeStage':rp_stage,
-                             'autoConfirmed':rp_auto=='true',
-                             'executionEpoch':int(rp_epoch)},
-        'shadow':{'autoConfirmed':sh_conf=='true','configuredStage':sh_stage},
-        'effective':eff=='true',
-    },
-},sort_keys=True))
-PY
+    [[ "$rp_epoch" =~ ^[0-9]+$ ]] || rp_epoch=0
+    local ba_json=false auto_json=false eff_json=false shadow_json=false
+    [[ "$cfg_ba" == true ]] && ba_json=true
+    [[ "$rp_auto" == true ]] && auto_json=true
+    [[ "${shadow_confirmed}" == true ]] && shadow_json=true
+    [[ "$effective" == true ]] && eff_json=true
+    printf '{"autoStatus":{"configured":{"boundedAutoAllowed":%s,"routeStage":"%s"},"effective":%s,"rootAuthoritative":{"autoConfirmed":%s,"executionEpoch":%s,"mode":"%s","routeStage":"%s"},"shadow":{"autoConfirmed":%s,"configuredStage":"%s"}},"schemaVersion":1}\n' \
+        "$ba_json" "$cfg_stage" "$eff_json" "$auto_json" "$rp_epoch" "$rp_mode" "$rp_stage" "$shadow_json" "$shadow_stage"
 }
 
 rxa_ai_judgment_label() {
@@ -783,7 +714,7 @@ rxa_refresh_summary() {
         RILL_XRAY_AGENT_HEADER_RILLML="$(gettext "RillML: 不可用")"
         return 0
     fi
-    mode=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["mode"])' <<<"$status")
+    mode=$(rxa_get mode 2>/dev/null); [[ -n "$mode" ]] || mode=observe-only
     RILL_XRAY_AGENT_HEADER_MODE="$(gettext "工作模式"): $(rxa_mode_label "$mode")"
     if rxa_systemctl is-active --quiet rill-xray-agent-runtime.service; then
         RILL_XRAY_AGENT_HEADER_STATE="$(gettext "AI 判断"): $(rxa_ai_judgment_label "$mode")"
@@ -796,12 +727,7 @@ rxa_refresh_summary() {
     # RillML native-runtime header: read-only IPC surface (never a lifecycle op).
     local rillml_status_line rillml_state
     if rillml_status_line=$(rxa_rillml_native_status 2>/dev/null); then
-        rillml_state=$(printf '%s' "${rillml_status_line}" | python3 -c 'import json,sys
-try:
-    d=json.load(sys.stdin); d=d.get("result") or d
-    print(d.get("nativeRuntime",{}).get("status","?"))
-except Exception:
-    print("?")')
+        rillml_state=$(printf '%s' "${rillml_status_line}" | rxa_inspect result-get nativeRuntime.status 2>/dev/null) || rillml_state="?"
         RILL_XRAY_AGENT_HEADER_RILLML="$(gettext "RillML"): $(rxa_rillml_state_label "$rillml_state")"
     else
         RILL_XRAY_AGENT_HEADER_RILLML="$(gettext "RillML: 不可用")"
@@ -812,16 +738,7 @@ rxa_socket_connectable() {
     # REAL connect() probe: a stale socket inode whose listener is gone must
     # fail closed - inode presence alone is never a pass.
     local sock=${1:-}
-    python3 - "$sock" <<'PY' || return 1
-import socket, sys
-try:
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(2)
-    s.connect(sys.argv[1])
-    s.close()
-except Exception:
-    sys.exit(1)
-PY
+    rxa_inspect connect "$sock"
 }
 
 rxa_verify_live_contract() {
@@ -972,12 +889,7 @@ rxa_health_label() {
         printf '%s\n' "$(gettext "检测：不可用")"
         return 0
     fi
-    code=$(printf '%s' "$payload" | python3 -c '
-import json,sys
-data=json.load(sys.stdin)
-result=data.get("result") or data
-print(result.get("diagnosisCode","UNKNOWN"))
-' 2>/dev/null) || {
+    code=$(printf '%s' "$payload" | rxa_inspect result-get diagnosisCode 2>/dev/null) || {
         printf '%s\n' "$(gettext "检测：不可用")"
         return 0
     }
@@ -1008,23 +920,14 @@ rxa_diagnose_display() {
         printf '%s\n' "$(gettext "AI 故障诊断失败，后台服务没有返回有效结果")" >&2
         return 1
     fi
-    fields=$(printf '%s' "$payload" | python3 -c '
-import json,sys
-try:
-    data=json.load(sys.stdin)
-    result=data.get("result") or data
-    print(result.get("diagnosisCode", "UNKNOWN"))
-    print(result.get("confidenceBand", "unknown"))
-    print("true" if result.get("canApply") is True else "false")
-except Exception:
-    raise SystemExit(1)
-' 2>/dev/null) || {
+    fields=$(printf '%s' "$payload" | rxa_inspect result-get diagnosisCode confidenceBand canApply 2>/dev/null) || {
         printf '%s\n' "$(gettext "AI 故障诊断失败，返回内容无法解析")" >&2
         return 1
     }
-    code=$(sed -n '1p' <<<"$fields")
-    confidence=$(sed -n '2p' <<<"$fields")
-    can_apply=$(sed -n '3p' <<<"$fields")
+    read -r code confidence can_apply <<<"$fields"
+    [[ -n "$code" ]] || code=UNKNOWN
+    [[ -n "$confidence" ]] || confidence=unknown
+    [[ "$can_apply" == true ]] || can_apply=false
     printf '%s: %s\n' "$(gettext "AI 判断")" "$(rxa_diagnosis_summary "$code")"
     printf '%s: %s\n' "$(gettext "判断置信度")" "$(rxa_confidence_label "$confidence")"
     printf '%s: %s\n' "$(gettext "诊断代码")" "$code"

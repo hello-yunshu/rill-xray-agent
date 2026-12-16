@@ -1,18 +1,17 @@
 #!/usr/bin/env bash
-# Cross-compile the five native Zig entrypoints for the OpenWrt musl targets.
+# Cross-compile the native Zig production entrypoints for the OpenWrt musl
+# targets.
 #
 # Produces, per target:
-#   dist/zig/<target>/bin/rill-xray-agent-{runtime,agent,auto-evaluate,root-policy}
-#   dist/zig/<target>/SHA256SUMS          (sha256sum format, sorted)
-#   dist/zig/<target>/manifest.json       (target, cpu, files, sizes, digests,
-#                                          buildCommit, sourceSha256)
+#   assets/zig/<target>/bin/rill-xray-agent-{,...}
+#   assets/zig/<target>/SHA256SUMS          (sha256sum format, sorted)
+#   assets/zig/<target>/manifest.json       (target, cpu, files, sizes, digests,
+#                                            buildCommit, sourceSha256)
 #
-# The benchmark-only auditbench binary and the research ``apply`` entrypoint are
-# removed from the distribution tree: production Apply is the complete Python
-# executor, so the native apply binary must never ship as a production entry.
-# Only the shipped entrypoints are covered by SHA256SUMS/manifest.json, and the
-# finished manifest is self-checked with the same strict validator the
-# installer uses (scripts/native_payload_check.py).
+# The benchmark-only auditbench binary never ships. Every production entrypoint
+# (CLI, runtime, agent, apply, observer, auto-evaluate, root-policy, verify and
+# inspect) is covered by SHA256SUMS/manifest.json, and the finished manifest is
+# self-checked with the same strict rules the native installer uses.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,12 +58,14 @@ for entry in "${TARGETS[@]}"; do
     args+=(-Dcpu="$cpu")
   fi
   ( cd "$ROOT/zig" && "$ZIG" build "${args[@]}" --release=safe --prefix "$dest" -Daudit-legacy-scan=false )
-  rm -f "$dest/bin/rill-xray-agent-auditbench" "$dest/bin/rill-xray-agent-apply"
+  rm -f "$dest/bin/rill-xray-agent-auditbench"
 
   (
     cd "$dest/bin"
-    sha256sum rill-xray-agent-agent rill-xray-agent-auto-evaluate \
-      rill-xray-agent-root-policy rill-xray-agent-runtime | sort -k2 > ../SHA256SUMS
+    sha256sum rill-xray-agent rill-xray-agent-agent rill-xray-agent-apply \
+      rill-xray-agent-auto-evaluate rill-xray-agent-inspect \
+      rill-xray-agent-observe rill-xray-agent-root-policy \
+      rill-xray-agent-runtime rill-xray-agent-verify | sort -k2 > ../SHA256SUMS
   )
 
   ZIG_VERSION="$ZIG_VERSION" TARGET="$target" CPU="$cpu" DEST="$dest" BUILD_COMMIT="$BUILD_COMMIT" \

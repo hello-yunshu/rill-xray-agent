@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Sync Rill source (config + Python payload) into the Xray integration
-payload, rebuild the bundle, and pin the bootstrap SHA. Reproducible output:
-fixed mtime, sorted entries. config/default.json mirrors byte-identically
-into rill_payload/config/default.json; stale payload config entries fail.
-Integration systemd units are intentionally NOT mirrored from standalone."""
+"""Sync the Rill source (config + provenance + native payload) into the Xray
+integration payload, rebuild the bundle, and pin the bootstrap SHA. The
+production payload is native-only: any legacy Python payload mirror is removed
+rather than shipped. Reproducible output: fixed mtime, sorted entries."""
 import hashlib
 import shutil
 import sys
@@ -20,7 +19,6 @@ PAYLOAD_CONFIG_DIR = REPO_FILES / 'rill_payload' / 'config'
 PAYLOAD_CONFIG = PAYLOAD_CONFIG_DIR / 'default.json'
 PAYLOAD_PROVENANCE_DIR = REPO_FILES / 'rill_payload' / 'PROVENANCE'
 PAYLOAD_PROVENANCE = PAYLOAD_PROVENANCE_DIR / 'upstream.json'
-PAYLOAD_PY = REPO_FILES / 'rill_payload' / 'python' / 'rill_xray_agent'
 ASSETS = ROOT / 'integrations' / 'xray_bash_onekey' / 'assets'
 BOOTSTRAP = REPO_FILES / 'scripts' / 'rill_xray_agent_bootstrap.sh'
 BUNDLE_NAME = 'rill-xray-agent-xray-bundle.tar.gz'
@@ -68,17 +66,12 @@ def sync_provenance() -> list[str]:
 
 
 def sync_payload() -> list[str]:
+    """Remove the legacy Python payload mirror (native-only distribution)."""
     changed = []
-    PAYLOAD_PY.mkdir(parents=True, exist_ok=True)
-    for src in sorted(SOURCE_PY.glob('*.py')):
-        dst = PAYLOAD_PY / src.name
-        if not dst.exists() or canonical_bytes(dst.read_bytes()) != canonical_bytes(src.read_bytes()):
-            shutil.copy2(src, dst)
-            changed.append(f'payload: {src.name}')
-    for stale in sorted(PAYLOAD_PY.glob('*.py')):
-        if not (SOURCE_PY / stale.name).exists():
-            stale.unlink()
-            changed.append(f'payload-remove: {stale.name}')
+    payload_py = REPO_FILES / 'rill_payload' / 'python'
+    if payload_py.exists():
+        shutil.rmtree(payload_py)
+        changed.append('payload-remove: python/')
     return changed
 
 

@@ -30,10 +30,15 @@ import sys
 # Apply is the complete Python executor, so a payload carrying it is rejected
 # instead of being silently installed as an execution entry.
 PRODUCTION_ENTRYPOINTS = (
+    "rill-xray-agent",
     "rill-xray-agent-agent",
+    "rill-xray-agent-apply",
     "rill-xray-agent-auto-evaluate",
+    "rill-xray-agent-inspect",
+    "rill-xray-agent-observe",
     "rill-xray-agent-root-policy",
     "rill-xray-agent-runtime",
+    "rill-xray-agent-verify",
 )
 REQUIRED_ENTRYPOINTS = PRODUCTION_ENTRYPOINTS
 

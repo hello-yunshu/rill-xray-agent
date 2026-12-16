@@ -251,20 +251,14 @@ class Equivalence(unittest.TestCase):
             for d in ('pyspool', 'zgspool'):
                 (base / d).mkdir(parents=True)
             py = run_py_clocked(PY_CLI['apply'], pargs)
-            # The native executor is an experimental artifact: it must refuse to
-            # run as the production apply service (RX-11), and only behaves like
-            # the Python executor behind an explicit opt-in.
-            guarded = run_zig(ZIG_CLI['apply'], zargs)
-            self.assertEqual(guarded.returncode, 78)
-            self.assertEqual(json.loads(guarded.stdout)['status'],
-                             'not-a-production-executor')
-            self.assertEqual(sorted(p.name for p in (base / 'zgspool').iterdir()), [])
-            zig = run_zig(ZIG_CLI['apply'], zargs,
-                          extra_env={'RILL_NATIVE_APPLY_EXPERIMENTAL': '1'})
+            # The native executor is the production apply service: an empty
+            # spool must produce the same stable contract as the reference.
+            zig = run_zig(ZIG_CLI['apply'], zargs)
             self.assertEqual(py.returncode, zig.returncode)
             self.assertEqual(json.loads(py.stdout), json.loads(zig.stdout))
             self.assertEqual(json.loads(zig.stdout)['blockedBy'],
                              ['no_pending_request'])
+            self.assertEqual(sorted(p.name for p in (base / 'zgspool').iterdir()), [])
         finally:
             shutil.rmtree(base, ignore_errors=True)
 

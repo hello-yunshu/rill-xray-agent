@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "task": "RILL_XRAY_AGENT_FULL_ZIG_GOAL_2026-12-16",
+  "branch": "trae/agent-full-zig-native",
+  "baseMain": "a3e929be72f496c03ff615c1fdd627c1306ed272",
+  "finalStatus": "BLOCKED",
+  "statusReason": "G6/G7 real acceptance (Debian/Ubuntu systemd PID1 without Python or Zig, ARM real hardware) cannot be executed in this environment; Manager still keeps some business rules in shell; RillML lifecycle has no real-root systemd acceptance. No READY claim is made.",
+  "entries": [
+    {
+      "area": "CLI",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent",
+      "callers": ["operator shell", "manager rxa_runtime", "host uninstall verify"],
+      "pythonSource": "python/rill_xray_agent/cli.py",
+      "zigModule": "zig/src/main_cli.zig",
+      "contract": "argparse surface, defaults, --json, socket, exit 0/1/2, request envelope {schemaVersion:3,requestId,capability,method,body}, 1 MiB frame, 5 s deadline, diagnose human rendering",
+      "permissions": "unprivileged; Unix socket only",
+      "failure": "fail-closed runtimeUnavailable envelope; usage errors exit 2",
+      "tests": ["zig build test", "CLI<->Runtime IPC smoke (status/health/config/snapshot/route-status/auto-status/rillml-status/diagnose)"],
+      "status": "native"
+    },
+    {
+      "area": "Runtime service / IPC / Audit / WAL",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent-runtime",
+      "callers": ["systemd rill-xray-agent-runtime.service", "CLI"],
+      "pythonSource": "python/rill_xray_agent/runtime_service.py (historical reference)",
+      "zigModule": "zig/src/runtime_service.zig, ipc.zig, wal.zig, audit.zig, events.zig",
+      "contract": "reused accepted implementation; IPC schema 3, WAL/audit/ledger limits, replay protection",
+      "permissions": "User=rill-xray-agent",
+      "failure": "fail-closed request validation; WAL recovery before dispatch",
+      "tests": ["zig build test", "tests/test_wal_mutation_fence.py", "tests/test_runtime*.py"],
+      "status": "native_reused"
+    },
+    {
+      "area": "Root policy / Auto evaluate",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent-root-policy",
+      "callers": ["manager rxa_root_policy", "installer restore", "CLI auto-*"],
+      "pythonSource": "python/rill_xray_agent/root_policy.py, auto_policy.py",
+      "zigModule": "zig/src/main_root-policy.zig, policy.zig",
+      "contract": "execution epoch, mode, route stage, auto confirmation, cooldown/rate/fuse, projection 0640 root:rill-xray-agent",
+      "permissions": "root-only mutation; Runtime reads projection",
+      "failure": "integrity/corrupt policy blocks apply; epoch mismatch blocks",
+      "tests": ["zig build test", "tests/test_root_policy*.py", "tests/test_auto_policy.py"],
+      "status": "native"
+    },
+    {
+      "area": "Native Apply",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent-apply",
+      "callers": ["systemd rill-xray-agent-apply.path/.service (root oneshot)"],
+      "pythonSource": "python/rill_xray_agent/route_executor.py, root_txn.py, backup.py, canonical.py, safe_fs.py",
+      "zigModule": "zig/src/main_apply.zig, apply.zig, route_compiler.zig, root_txn.zig, proc.zig",
+      "contract": "spool claim/validation, release gate, mode/stage consistency, root gate, managed-config digest, generation binding, global recovery gate, root intent proof, RouteMutationCompiler, official xray run -test on candidate, RootTransaction backup/apply/restart/verify/commit|rollback, delivery artifact, crash recovery",
+      "permissions": "root; spool 2770 root:rill-xray-agent; transaction root 2750",
+      "failure": "fail-closed blocked/rejected with blockedBy; pre-validation failure leaves host untouched; restart failure rolls back; unverified rollback reported rollbackUnverified",
+      "tests": ["zig test src/apply.zig (5 e2e tests)", "tests/test_route_executor.py", "tests/test_root_txn_recovery.py", "tests/test_backup_security.py", "real binary sandbox commit e2e"],
+      "status": "native"
+    },
+    {
+      "area": "Observer / timeline / transition",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent-observe",
+      "callers": ["systemd rill-xray-agent-xray-observe.path/.timer/.service (root)"],
+      "pythonSource": "integrations/.../rill_xray_agent_observe.py, python/rill_xray_agent/{events,event_journal,observer_transition,locking,route_topology}.py",
+      "zigModule": "zig/src/main_observer.zig, observer.zig, topology.zig",
+      "contract": "same host-root/env paths, observation schema, event journal segments/meta/limits, checkpoint exactly-once, topology schema 2, 0640/0644 permissions, managedId = digest({managedTag})",
+      "permissions": "root writer; Runtime read-only",
+      "failure": "symlink/special file -> safe=false; torn journal/checkpoint fail closed; no partial observation",
+      "tests": ["zig test src/observer.zig (18 tests)", "tests/test_observer_*.py", "tests/test_event_journal*.py", "sandbox drill: 2 runs -> 1 event, topology v2, managedId byte-equal to Python"],
+      "status": "native"
+    },
+    {
+      "area": "RillML asset verification / lifecycle",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent rillml {status,resolve,install,upgrade,reinstall,rollback}",
+      "callers": ["operator CLI (root-only lifecycle)", "Runtime rillml-status (read-only IPC)"],
+      "pythonSource": "python/rill_xray_agent/rillml_artifact.py, rillml_ed25519.py, rillml.py",
+      "zigModule": "zig/src/rillml_lifecycle.zig, rillml.zig",
+      "contract": "signed stable index (Ed25519), platform/artifact selection, semver + allow-downgrade, https-only download, SHA256, safe tar extraction, .txn-* recovery, state layout readable by rillml.zig, lightweight/handshake probe",
+      "permissions": "root-only mutation; root 2750, bin 0750, state 0640",
+      "failure": "bad signature/digest/path/type rejects; transaction restored before new operation",
+      "tests": ["zig test src/rillml_lifecycle.zig (19 tests)", "tests/test_rillml_artifact.py", "tests/test_rillml_safety.py", "sandbox E2E against real v1.5.3 index (implemented and reported by the RillML workstream)"],
+      "status": "native_acceptance_partial",
+      "note": "Real-root systemd lifecycle acceptance not executed in this environment."
+    },
+    {
+      "area": "Native payload validation / bootstrap",
+      "productionEntry": "/opt/rill-xray-agent/bin/rill-xray-agent-verify",
+      "callers": ["installer stage_native", "verify.sh static check", "CI build"],
+      "pythonSource": "integrations/.../scripts/native_payload_check.py (build-time reference, not shipped)",
+      "zigModule": "zig/src/main_verify.zig, verify.zig",
+      "contract": "manifest schema/allowlist 9 entrypoints, sizes/SHA256, ELF class/machine/static/no PT_INTERP+PT_DYNAMIC, bundle tar member/type/path/duplicate whitelist, config/release gates, implementation record",
+      "permissions": "unprivileged read; staging 0755",
+      "failure": "exit 2 with explicit reason; never partial install",
+      "tests": ["zig test src/verify.zig (15 tests)", "tests/test_native_payload_manifest.py", "tests/test_package_sums.py", "Python-vs-Zig differential on real 3-arch payloads (reported by the verification workstream)"],
+      "status": "native"
+    },
+    {
+      "area": "Bootstrap",
+      "productionEntry": "scripts/rill_xray_agent_bootstrap.sh",
+      "callers": ["Xray onekey install/upgrade"],
+      "pythonSource": "embedded Python tar validator (removed)",
+      "zigModule": "shell + tar + coreutils + rill-xray-agent-verify (from bundle)",
+      "contract": "explicit bundle file/URL + SHA256, regular-file-only members, no absolute/.. /duplicates, top-level and per-triple whitelist, required scripts/manifests, then installer",
+      "permissions": "caller privileges",
+      "failure": "exit 64/65 before extraction",
+      "tests": ["DESTDIR bootstrap install (this workspace): 9 native bins, no .py staged"],
+      "status": "native"
+    },
+    {
+      "area": "Install / upgrade / rollback / uninstall",
+      "productionEntry": "scripts/rill_xray_agent_{install,uninstall,verify}.sh",
+      "callers": ["bootstrap", "manager", "Xray onekey"],
+      "pythonSource": "inline python3 blocks (removed)",
+      "zigModule": "shell + native verify/inspect; RootTransaction recovery retained",
+      "contract": "two-phase upgrade with backup/restore, native-only payload, --impl zig idempotent, --impl python rejected with migration message, config/state retained on uninstall, systemd units",
+      "permissions": "root",
+      "failure": "upgrade failure restores previous files/units/service; uninstall intent durable before removal",
+      "tests": ["tests/test_installer_transaction.py", "DESTDIR install+uninstall drill (this workspace)", "tests/test_package_identity.py"],
+      "status": "native"
+    },
+    {
+      "area": "Manager",
+      "productionEntry": "/etc/rill-xray-agent/scripts/rill_xray_agent_manager.sh",
+      "callers": ["operator menu / manager CLI"],
+      "pythonSource": "inline python3 JSON/socket/observe snippets (removed)",
+      "zigModule": "shell UI + rill-xray-agent-inspect + native CLI/root-policy/runtime",
+      "contract": "same menu/commands, status JSON, mode transaction, candidate guard, verify contract, uninstall hooks",
+      "permissions": "root for host mutations",
+      "failure": "fail-closed on unavailable native helpers",
+      "tests": ["tests/test_mode_transaction.py (22 tests)"],
+      "status": "native_partial",
+      "note": "JSON read/write, socket probe and observation freshness are native now. Some coordination/business rules (mode transaction orchestration, candidate guard sequencing) still live in shell around native calls; fully moving them to a native manager helper remains open."
+    },
+    {
+      "area": "Legacy Python source tree",
+      "productionEntry": "none (not shipped in bundle)",
+      "callers": ["historical regression tests only"],
+      "pythonSource": "python/rill_xray_agent/**, integrations/.../scripts/rill_xray_agent_observe.py, native_payload_check.py",
+      "zigModule": "n/a",
+      "contract": "excluded from canonical bundle; excluded from installed payload; allowed by the task as build/test/offline reference",
+      "permissions": "n/a",
+      "failure": "n/a",
+      "tests": ["618 Python regression tests"],
+      "status": "reference_retained_not_shipped"
+    }
+  ],
+  "distribution": {
+    "nativeEntrypoints": [
+      "rill-xray-agent",
+      "rill-xray-agent-agent",
+      "rill-xray-agent-apply",
+      "rill-xray-agent-auto-evaluate",
+      "rill-xray-agent-inspect",
+      "rill-xray-agent-observe",
+      "rill-xray-agent-root-policy",
+      "rill-xray-agent-runtime",
+      "rill-xray-agent-verify"
+    ],
+    "triples": ["x86_64-linux-musl", "aarch64-linux-musl", "arm-linux-musleabihf"],
+    "bundleSha256": "5a6d41aa61c1e35e51a60fb144732d386923c77abff8e55482419befd6850d03",
+    "canonicalDigest": "91709ebde37e7f9bf2855982ebb2aec03b16617eaafb1c90613acbccd0cab9fa",
+    "canonicalFiles": 78,
+    "payloadSourceSha256": "9fbab4ab582d2f7b39b34866f2352406ba02a4417790a57b7aec2d82a4715f83",
+    "pythonPayloadInBundle": false
+  },
+  "environmentBlockers": [
+    "PID1 is tini; systemctl reports 'offline' (no systemd PID1), so G6 Debian/Ubuntu real systemd acceptance cannot run.",
+    "No Docker or VM backend available for a bootable systemd PID1 guest.",
+    "No ARM/aarch64 real hardware; aarch64/arm payloads are cross-compiled and manifest/ELF-validated only.",
+    "Network is available but slow; no 12 h soak was rerun (task forbids repeating it; accepted Runtime/module evidence reused where source/build identity is unchanged)."
+  ]
+}

@@ -348,27 +348,26 @@ check "running digest still matches record" running_sha_matches
 check "business IPC after upgrade" ipc_closed_loop
 check "operator drop-in untouched after upgrade" user_dropin_intact
 
-# ---------------------------------------------------------------- zig -> python
-echo "=== phase 3: explicit switch to the complete Python implementation ==="
-check_log "upgrade (--impl python) rc=0" run_install --upgrade --impl python
-check "implementation record is python" is_python
-check "ExecStart is the Python entrypoint" exec_start_python
-check "python ExecStart keeps production limits" exec_start_keeps_limits
-check "installer-owned native drop-in removed" bash -c '! test -e /etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf'
-check "running interpreter is Python" is_python_exe
-check "business IPC on the Python implementation" ipc_closed_loop
-check "operator drop-in untouched after switch" user_dropin_intact
+# ------------------------------------------- legacy implementation rejection
+echo "=== phase 3: the retired Python implementation cannot be selected ==="
+check_log "upgrade (--impl python) is rejected with migration guidance" expect_fail \
+    "Python implementation removed" "64" run_install --upgrade --impl python
+check "still the native implementation after the rejected switch" is_zig
+check "ExecStart remains native" exec_start_native
+check "production limits unchanged after the rejected switch" exec_start_keeps_limits
+check "business IPC still works after the rejected switch" ipc_closed_loop
+check "operator drop-in untouched after the rejected switch" user_dropin_intact
 
 # ------------------------------------------- post-commit failure injection
-echo "=== phase 4: injected post-commit failure rolls back to the previous impl ==="
-EXPECTED_PY_SHA=$(runtime_exe_sha)
+echo "=== phase 4: injected post-commit failure rolls back to the previous native impl ==="
+EXPECTED_ZIG_SHA=$(runtime_exe_sha)
 check_log "injected failure is reported as an upgrade failure" expect_fail "injected post-commit rollback" "" \
     env RILL_AGENT_TEST_FAIL_AFTER_RESTART=1 RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE" \
         RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA" RILL_AGENT_EXPECT_BUILD_COMMIT="$EXPECT_COMMIT" \
         bash "$BOOTSTRAP" --upgrade --impl zig
-check "rollback restored the previous python implementation" is_python
-check "rollback restored the python ExecStart" exec_start_python
-check "rollback restored the python binary identity" test "$(runtime_exe_sha)" = "$EXPECTED_PY_SHA"
+check "rollback restored the native implementation" is_zig
+check "rollback restored the native ExecStart" exec_start_native
+check "rollback restored the native binary identity" test "$(runtime_exe_sha)" = "$EXPECTED_ZIG_SHA"
 check "service is active after rollback" systemctl is-active --quiet "$SERVICE"
 check "business IPC works after rollback" ipc_closed_loop
 check "operator drop-in untouched after rollback" user_dropin_intact
@@ -388,25 +387,25 @@ rm -rf "$TAMPER_TMP" && mkdir -p "$TAMPER_TMP"
 BIN_SHA=$(tamper_bundle binary "$TAMPER_TMP/bundle-binary.tar.gz")
 check_log "tampered binary rejected by the installer" expect_fail "tampered binary" "66" \
     run_tampered "$TAMPER_TMP/bundle-binary.tar.gz" "$BIN_SHA"
-check "previous implementation still recorded as python" is_python
+check "previous implementation still recorded as native" is_zig
 check "service still active after rejected upgrade" systemctl is-active --quiet "$SERVICE"
 check "business IPC still works after rejected upgrade" ipc_closed_loop
 MANIFEST_SHA=$(tamper_bundle manifest "$TAMPER_TMP/bundle-manifest.tar.gz")
 check_log "manifest with an unknown field rejected" expect_fail "unknown manifest field" "66" \
     run_tampered "$TAMPER_TMP/bundle-manifest.tar.gz" "$MANIFEST_SHA"
-check "previous implementation still recorded as python (manifest tamper)" is_python
+check "previous implementation still recorded as native (manifest tamper)" is_zig
 
-# ---------------------------------------------------------------- python -> zig
-echo "=== phase 6: explicit switch back to native Zig ==="
+# ---------------------------------------------------------------- idempotent native
+echo "=== phase 6: --impl zig stays an idempotent native selection ==="
 check_log "upgrade (--impl zig) rc=0" run_install --upgrade --impl zig
-check "implementation record is zig again" is_zig
-check "ExecStart native again" exec_start_native
-check "limits preserved after switching back" exec_start_keeps_limits
-check "/proc/<pid>/cmdline limits after switching back" proc_cmdline_keeps_limits
-check "running digest matches record again" running_sha_matches
-check "business IPC after switching back" ipc_closed_loop
+check "implementation record is still zig" is_zig
+check "ExecStart native" exec_start_native
+check "limits preserved" exec_start_keeps_limits
+check "/proc/<pid>/cmdline limits" proc_cmdline_keeps_limits
+check "running digest matches record" running_sha_matches
+check "business IPC" ipc_closed_loop
 check "state sentinel still present" test -f "$STATE_DIR/zig-upgrade-sentinel"
-check "operator drop-in untouched after switching back" user_dropin_intact
+check "operator drop-in untouched" user_dropin_intact
 
 # ---------------------------------------------------------------- uninstall
 echo "=== phase 7: ordinary uninstall keeps config/state and user overrides ==="

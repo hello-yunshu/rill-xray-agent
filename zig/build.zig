@@ -1,11 +1,15 @@
 const std = @import("std");
 
-const BINARIES = [_][]const u8{
-    "runtime",
-    "agent",
-    "apply",
-    "auto-evaluate",
-    "root-policy",
+const BINARIES = [_]struct { file: []const u8, name: []const u8 }{
+    .{ .file = "main_cli.zig", .name = "rill-xray-agent" },
+    .{ .file = "main_runtime.zig", .name = "rill-xray-agent-runtime" },
+    .{ .file = "main_agent.zig", .name = "rill-xray-agent-agent" },
+    .{ .file = "main_apply.zig", .name = "rill-xray-agent-apply" },
+    .{ .file = "main_auto-evaluate.zig", .name = "rill-xray-agent-auto-evaluate" },
+    .{ .file = "main_root-policy.zig", .name = "rill-xray-agent-root-policy" },
+    .{ .file = "main_observer.zig", .name = "rill-xray-agent-observe" },
+    .{ .file = "main_verify.zig", .name = "rill-xray-agent-verify" },
+    .{ .file = "main_inspect.zig", .name = "rill-xray-agent-inspect" },
 };
 
 pub fn build(b: *std.Build) void {
@@ -21,11 +25,11 @@ pub fn build(b: *std.Build) void {
     const opts = b.addOptions();
     opts.addOption(bool, "audit_legacy_scan", audit_legacy_scan);
 
-    inline for (BINARIES) |name| {
+    inline for (BINARIES) |spec| {
         const exe = b.addExecutable(.{
-            .name = b.fmt("rill-xray-agent-{s}", .{name}),
+            .name = spec.name,
             .root_module = b.createModule(.{
-                .root_source_file = b.path(b.fmt("src/main_{s}.zig", .{name})),
+                .root_source_file = b.path(b.fmt("src/{s}", .{spec.file})),
                 .target = target,
                 .optimize = optimize,
             }),

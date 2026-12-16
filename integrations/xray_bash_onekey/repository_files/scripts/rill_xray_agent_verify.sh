@@ -8,13 +8,20 @@ static_check() {
         /opt/rill-xray-agent/bin/rill-xray-agent
         /opt/rill-xray-agent/bin/rill-xray-agent-runtime
         /opt/rill-xray-agent/bin/rill-xray-agent-agent
+        /opt/rill-xray-agent/bin/rill-xray-agent-apply
+        /opt/rill-xray-agent/bin/rill-xray-agent-observe
         /opt/rill-xray-agent/bin/rill-xray-agent-auto-evaluate
+        /opt/rill-xray-agent/bin/rill-xray-agent-root-policy
+        /opt/rill-xray-agent/bin/rill-xray-agent-verify
+        /opt/rill-xray-agent/bin/rill-xray-agent-inspect
         /etc/systemd/system/rill-xray-agent-runtime.service
         /etc/systemd/system/rill-xray-agent-agent.service
         /etc/systemd/system/rill-xray-agent-apply.path
         /etc/systemd/system/rill-xray-agent-apply.service
         /etc/systemd/system/rill-xray-agent-auto-evaluate.path
         /etc/systemd/system/rill-xray-agent-auto-evaluate.service
+        /etc/systemd/system/rill-xray-agent-xray-observe.path
+        /etc/systemd/system/rill-xray-agent-xray-observe.service
         /opt/rill-xray-agent/share/release-capabilities.json
     )
     local file
@@ -23,22 +30,9 @@ static_check() {
     done
     [[ -d "$root/var/spool/rill-xray-agent-apply" ]] || { echo "缺少应用链暂存目录: /var/spool/rill-xray-agent-apply" >&2; exit 1; }
     bash -n "$root/etc/rill-xray-agent/scripts/rill_xray_agent_manager.sh"
-    python3 -m py_compile "$root/opt/rill-xray-agent/python/rill_xray_agent/runtime_service.py"
-    python3 - "$root/etc/rill-xray-agent/config.json" <<'PY'
-import json,sys
-data=json.load(open(sys.argv[1]))
-assert data['routeAssistEnabled'] is False
-assert data['boundedAutoAllowed'] is False
-assert data['mode'] in {'normal','observe-only','safe-disabled'}
-PY
-    python3 - "$root/opt/rill-xray-agent/share/release-capabilities.json" <<'PY'
-import json,sys
-data=json.load(open(sys.argv[1]))
-assert data.get('schemaVersion') == 1
-for f in ('routeAssist','boundedAuto'):
-    assert data['features'][f]['supported'] is True
-    assert data['features'][f]['released'] is False
-PY
+    # Native verifier shipped in the same payload: no interpreter needed.
+    "$root/opt/rill-xray-agent/bin/rill-xray-agent-verify" config "$root/etc/rill-xray-agent/config.json" >/dev/null
+    "$root/opt/rill-xray-agent/bin/rill-xray-agent-verify" release "$root/opt/rill-xray-agent/share/release-capabilities.json" >/dev/null
     echo 'Rill Xray AI 运维助手静态安装校验通过'
 }
 

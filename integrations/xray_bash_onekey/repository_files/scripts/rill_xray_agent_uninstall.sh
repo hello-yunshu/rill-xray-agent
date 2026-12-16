@@ -51,29 +51,13 @@ rxa_write_intent_atomic() {
     # that is not durable must never be treated as success (fail-closed).
     local dir=${1:-} content=${2:-} dest=${3:-}
     install -d -m 0750 "$(root "$dir")" 2>/dev/null || return 1
-    python3 - "$(root "$dir")" "$content" "$(root "$dest")" <<'PY' || return 1
-import os,sys,tempfile
-d,content,dest=sys.argv[1:]
-fd,tmp=tempfile.mkstemp(prefix='.intent.',dir=d)
-try:
-    with os.fdopen(fd,'w') as f:
-        f.write(content+'\n')
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp,0o640)
-    os.replace(tmp,dest)
-    dfd=os.open(d,os.O_DIRECTORY)
-    try:
-        os.fsync(dfd)
-    finally:
-        os.close(dfd)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    sys.exit(1)
-PY
+    local tmp
+    tmp=$(mktemp "$(root "$dir")/.intent.XXXXXX") || return 1
+    printf '%s\n' "$content" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    chmod 0640 "$tmp" || { rm -f -- "$tmp"; return 1; }
+    sync
+    mv -f -- "$tmp" "$(root "$dest")" || { rm -f -- "$tmp"; return 1; }
+    sync
 }
 
 rxa_uninstall_prepare() {
@@ -91,9 +75,10 @@ rxa_uninstall_prepare() {
         source "$RILL_XRAY_AGENT_MANAGER"
         rxa_apply_mode observe-only >/dev/null 2>&1 || rc=1
     fi
-    if [[ -x "$RILL_XRAY_AGENT_HOME/scripts/rill_xray_agent_observe.py" ]]; then
+    local observer=${RILL_XRAY_AGENT_OBSERVER:-/opt/rill-xray-agent/bin/rill-xray-agent-observe}
+    if [[ -x "$(root "$observer")" ]]; then
         RILL_XRAY_AGENT_OUTPUT="$(root "$RILL_XRAY_AGENT_STATUS")" \
-            python3 "$RILL_XRAY_AGENT_HOME/scripts/rill_xray_agent_observe.py" >/dev/null 2>&1 || rc=1
+            "$(root "$observer")" >/dev/null 2>&1 || rc=1
     fi
     rxa_write_intent_atomic \
         "$RILL_XRAY_AGENT_STATE" \
@@ -178,35 +163,19 @@ rxa_uninstall_mark() {
     # marker can never be followed by a purge, and a non-durable aborted marker
     # can never turn a host failure into success.
     install -d -m 0750 "$(root "$RILL_XRAY_AGENT_STATE")" 2>/dev/null || return 1
-    python3 - "$1" "$(root "$RILL_XRAY_AGENT_STATE/uninstall.intent.json")" "$(root "$RILL_XRAY_AGENT_STATE")" <<'PY' || return 1
-import os,sys,tempfile,time
-phase,dest,d=sys.argv[1:]
-fd,tmp=tempfile.mkstemp(prefix='.mark.',dir=d)
-try:
-    with os.fdopen(fd,'w') as out:
-        try:
-            with open(dest,'rb') as existing:
-                out.write(existing.read().decode('utf-8','replace'))
-        except OSError:
-            pass
-        out.write('{"schemaVersion":1,"intent":"uninstall","phase":"%s","atEpochSeconds":%d}\n'
-                  % (phase, int(time.time())))
-        out.flush()
-        os.fsync(out.fileno())
-    os.chmod(tmp,0o640)
-    os.replace(tmp,dest)
-    dfd=os.open(d,os.O_DIRECTORY)
-    try:
-        os.fsync(dfd)
-    finally:
-        os.close(dfd)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    sys.exit(1)
-PY
+    local phase=$1 dir dest tmp
+    case "$phase" in committed|aborted) ;; *) echo "非法卸载阶段: $phase" >&2; return 1 ;; esac
+    dir="$(root "$RILL_XRAY_AGENT_STATE")"
+    dest="$dir/uninstall.intent.json"
+    tmp=$(mktemp "$dir/.mark.XXXXXX") || return 1
+    {
+        if [[ -f "$dest" ]]; then cat -- "$dest"; fi
+        printf '{"schemaVersion":1,"intent":"uninstall","phase":"%s","atEpochSeconds":%d}\n' "$phase" "$(date +%s)"
+    } > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    chmod 0640 "$tmp" || { rm -f -- "$tmp"; return 1; }
+    sync -f "$tmp" 2>/dev/null || sync
+    mv -f -- "$tmp" "$dest" || { rm -f -- "$tmp"; return 1; }
+    sync -f "$dir" 2>/dev/null || sync
 }
 
 rxa_uninstall_commit() {

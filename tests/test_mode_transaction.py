@@ -35,6 +35,67 @@ case "$cmd" in
 esac
 """
 
+INSPECT_STUB = """#!/usr/bin/env python3
+# Test-only stand-in for the native rill-xray-agent-inspect helper.
+import json, os, socket, sys, tempfile
+def lookup(d, path):
+    for part in path.split('.'):
+        if not isinstance(d, dict) or part not in d:
+            return None
+        d = d[part]
+    return d
+def render(v):
+    if isinstance(v, bool):
+        return 'true' if v else 'false'
+    if v is None or isinstance(v, (dict, list)):
+        raise SystemExit(1)
+    return str(v)
+def emit(root, paths, prefer_result):
+    inner = root.get('result') if prefer_result and isinstance(root, dict) and isinstance(root.get('result'), dict) else root
+    out = []
+    for path in paths:
+        v = lookup(inner, path)
+        if v is None and prefer_result:
+            v = lookup(root, path)
+        if v is None:
+            print(''); sys.exit(1)
+        out.append(render(v))
+    print(' '.join(out))
+cmd = sys.argv[1]
+if cmd == 'get':
+    root = json.load(open(sys.argv[2])); emit(root, sys.argv[3:], False)
+elif cmd == 'stdin-get':
+    emit(json.load(sys.stdin), sys.argv[2:], False)
+elif cmd == 'result-get':
+    emit(json.load(sys.stdin), sys.argv[2:], True)
+elif cmd == 'has':
+    root = json.load(open(sys.argv[2]))
+    for path in sys.argv[3:]:
+        v = lookup(root, path)
+        if v is None: sys.exit(1)
+elif cmd == 'set':
+    path, key, raw = sys.argv[2], sys.argv[3], sys.argv[4]
+    data = json.load(open(path))
+    if raw == 'true': data[key] = True
+    elif raw == 'false': data[key] = False
+    else:
+        try: data[key] = int(raw)
+        except ValueError: data[key] = raw
+    fd, tmp = tempfile.mkstemp(prefix='.config.', dir=os.path.dirname(path))
+    with os.fdopen(fd, 'w') as stream:
+        json.dump(data, stream, sort_keys=True, separators=(',', ':'))
+        stream.write('\\n'); stream.flush(); os.fsync(stream.fileno())
+    os.chmod(tmp, 0o640); os.replace(tmp, path)
+elif cmd == 'observe-valid':
+    data = json.load(open(sys.argv[2]))
+    assert data.get('capturedAtEpochSeconds', 0) >= __import__('time').time() - 3700
+    assert 'xrayConfig' in data and 'services' in data
+elif cmd == 'connect':
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(2); s.connect(sys.argv[2]); s.close()
+else:
+    sys.exit(64)
+"""
+
 OBSERVE_STUB = """#!/usr/bin/env python3
 import json, os, sys, time
 if os.environ.get('RXA_OBSERVE_FAIL') == '1':
@@ -185,6 +246,7 @@ class ModeTransaction(unittest.TestCase):
         (self.sys_state / "active").mkdir(parents=True)
         (self.sys_state / "enabled").mkdir(parents=True)
         self.cli = self.tmp / "rill-xray-agent"
+        self.inspect = self.tmp / "rill-xray-agent-inspect"
         self.observe = self.tmp / "observe.py"
         self.sysctl = self.tmp / "systemctl"
         self.root_policy = self.tmp / "rill-xray-agent-root-policy"
@@ -195,10 +257,12 @@ class ModeTransaction(unittest.TestCase):
         self.root_policy_auto_state = self.tmp / "root-policy-auto.state"
         self.root_policy_auto_state.write_text("false")
         self.cli.write_text(CLI_STUB)
+        self.inspect.write_text(INSPECT_STUB)
         self.observe.write_text(OBSERVE_STUB)
         self.sysctl.write_text(SYSCTL_STUB)
         self.root_policy.write_text(ROOT_POLICY_STUB)
         self.cli.chmod(0o755)
+        self.inspect.chmod(0o755)
         self.observe.chmod(0o755)
         self.sysctl.chmod(0o755)
         self.root_policy.chmod(0o755)
@@ -209,6 +273,7 @@ class ModeTransaction(unittest.TestCase):
                 "RILL_XRAY_AGENT_CONFIG": str(self.config),
                 "RILL_XRAY_AGENT_STATUS": str(self.status),
                 "RILL_XRAY_AGENT_CLI": str(self.cli),
+                "RILL_XRAY_AGENT_INSPECT": str(self.inspect),
                 "RILL_XRAY_AGENT_OBSERVER": str(self.observe),
                 "RILL_XRAY_AGENT_NO_SYSTEMD": "0",
                 "RILL_XRAY_AGENT_ROOT_POLICY_HELPER": str(self.root_policy),
