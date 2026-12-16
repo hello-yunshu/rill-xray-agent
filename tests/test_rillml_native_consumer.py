@@ -248,6 +248,35 @@ class NativeRillMLTest(unittest.TestCase):
         out = self.call("resolve", check=False)
         self.assertEqual(out["error"]["code"], "rillmlError")
 
+    def test_02b_unknown_publisher_fails_closed_without_fixture_trust(self):
+        # Production trust resolution: with no fixture override the native
+        # consumer must resolve the anchor from the signed publisherKeyId and
+        # reject an id outside the pinned rotation table. No key enumeration
+        # and no "first key that verifies" behaviour.
+        art = self.runtime()
+        self.mount_index(index([art]))
+        env = self.env()
+        env.pop("RILLML_TEST_KEY_ID", None)
+        env.pop("RILLML_TEST_PUBLIC_KEY", None)
+        proc = subprocess.run(
+            [NATIVE, "--rillml-root", str(self.root), "resolve"],
+            env=env, text=True, capture_output=True, timeout=60,
+        )
+        out = json.loads(proc.stdout)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error"]["code"], "rillmlError")
+        self.assertEqual(out["error"]["reason"], "rillmlValidation")
+
+    def test_02c_rotated_publisher_id_requires_its_own_key(self):
+        # A fixture signed with the test key must not pass while claiming the
+        # rotated production publisher id: id and key are bound 1:1.
+        art = self.runtime()
+        self.mount_index(index([art], key_id="rillml-examples-2026-002"))
+        out = self.call("resolve", check=False)
+        self.assertEqual(out["error"]["code"], "rillmlError")
+        self.assertEqual(out["error"]["reason"], "rillmlValidation")
+
     def test_03_install_upgrade_reinstall_rollback_and_downgrade(self):
         self.install_fixture(versions=("1.5.2",))
         first = self.call("install", env={"RILLML_TEST_EXPECTED_RELEASE": "1.5.2"})

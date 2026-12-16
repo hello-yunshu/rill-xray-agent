@@ -39,13 +39,13 @@ elif [[ -z "${RILL_XRAY_AGENT_INSTALL_HELPER:-}" ]]; then
     echo 'RILL_XRAY_AGENT_HELPER_SHA256 必须由外部可信 pin 提供' >&2
     exit 64
 fi
-# The helper must be a real regular file owned by the invoking root (or by the
-# unprivileged caller), never a symlink: a symlink could be repointed between
-# the digest check and exec.
+# The helper must be a real regular file, never a symlink: a symlink could be
+# repointed between the digest check and exec. It must also not be writable by
+# group/other, otherwise an unprivileged writer could swap its bytes.
 [[ -f "$HELPER" && ! -L "$HELPER" ]] || { echo 'native bootstrap helper 必须是普通文件（拒绝符号链接）' >&2; exit 65; }
-helper_owner=$(stat -c %u "$HELPER" 2>/dev/null || stat -f %u "$HELPER" 2>/dev/null || echo '')
-if [[ "$(id -u)" == "0" && "$helper_owner" != "0" ]]; then
-    echo 'native bootstrap helper 必须由 root 拥有' >&2
+helper_mode=$(stat -c %a "$HELPER" 2>/dev/null || echo '')
+if [[ -n "$helper_mode" ]] && (( 8#$helper_mode & 8#022 )); then
+    echo 'native bootstrap helper 不得对 group/other 可写' >&2
     exit 65
 fi
 [[ -x "$HELPER" ]] || { echo 'native bootstrap helper 不可执行' >&2; exit 65; }
