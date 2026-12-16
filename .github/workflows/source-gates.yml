@@ -34,6 +34,15 @@ jobs:
         run: |
           PYTHONPATH=python RXA_RILLML_NATIVE="$RUNNER_TEMP/rxa-zig-test-out/bin/rill-xray-agent-rillml" \
             python3 -m unittest -v tests.test_rillml_native_consumer
+      - name: Build isolated Apply fault-injection test binary (never shipped)
+        run: |
+          cd zig
+          /opt/zig/zig build -Dtarget=x86_64-linux-musl --release=safe \
+            -Dapply-test-hooks=true --prefix "$RUNNER_TEMP/rxa-apply-test-out"
+      - name: Native Apply black-box matrix (commit, rollback, gates, recovery, spool)
+        run: |
+          PYTHONPATH=python RXA_APPLY_NATIVE="$RUNNER_TEMP/rxa-apply-test-out/bin/rill-xray-agent-apply" \
+            python3 -m unittest -v tests.test_apply_native_blackbox
       - name: Native Observer behavior tests (concurrency, real paths, projection)
         run: |
           PYTHONPATH=python RXA_OBSERVER_NATIVE="$PWD/zig/zig-out/bin/rill-xray-agent-observer" \
