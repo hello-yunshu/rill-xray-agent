@@ -30,6 +30,8 @@ class Tests(unittest.TestCase):
         for path in ROOT.rglob("*"):
             if "__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}:
                 continue
+            if ".worktrees" in path.parts or (".zig-cache" in path.parts or "zig-out" in path.parts):
+                continue
             if path == identity_root or identity_root in path.parents:
                 continue
             if path.is_file() and path.suffix == ".log" and "qualification" in path.parts:

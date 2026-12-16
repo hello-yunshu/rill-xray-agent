@@ -16,13 +16,13 @@ pub const ALLOWED_PAYLOAD_KEYS = [_][]const u8{ "decisionId", "capability", "mod
 pub const XRAY_CONFIG_SIGNATURES = [_][]const u8{ "inbounds", "outbounds", "routing", "policy", "dns", "stats", "reverse" };
 pub const FORBIDDEN_SUBSTRINGS = [_][]const u8{ "-----BEGIN ", "vless://", "vmess://", "trojan://", "ssh://", "privateKey", "publicKey", "shortId", "token" };
 pub const ROOT_RESULT_ALLOWLIST = [_][]const u8{
-    "status",                       "outcome",
-    "ok",                           "returnCode",
-    "outputSha256",                 "configurationGeneration",
-    "nextConfigurationGeneration",  "startedAtEpochSeconds",
-    "finishedAtEpochSeconds",       "updatedAtEpochSeconds",
-    "routeAssistAllowed",           "autoReapplyAllowed",
-    "observed",                     "matched",
+    "status",                      "outcome",
+    "ok",                          "returnCode",
+    "outputSha256",                "configurationGeneration",
+    "nextConfigurationGeneration", "startedAtEpochSeconds",
+    "finishedAtEpochSeconds",      "updatedAtEpochSeconds",
+    "routeAssistAllowed",          "autoReapplyAllowed",
+    "observed",                    "matched",
 };
 pub const DOCTOR_FEEDBACK_OUTCOMES = [_][]const u8{ "resolved", "not-resolved", "not-applicable" };
 pub const DOCTOR_FEEDBACK_BOOLS = [_][]const u8{ "helpful", "diagnosisCorrect" };

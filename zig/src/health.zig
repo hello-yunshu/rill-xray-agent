@@ -18,16 +18,20 @@ const TxScan = struct {
     total: i64 = 0,
     incomplete: i64 = 0,
     unsafe: i64 = 0,
+    alloc: Allocator,
     states: std.json.ObjectMap,
 
     fn init(alloc: Allocator) TxScan {
-        _ = alloc;
-        return .{ .states = .{} };
+        return .{ .alloc = alloc, .states = .{} };
     }
 
     fn bump(self: *TxScan, name: []const u8) !void {
         const cur = if (self.states.get(name)) |v| (util.parseI64(v) orelse 0) else 0;
-        try self.states.put(util.scratch(), name, .{ .integer = cur + 1 });
+        // ObjectMap does not copy keys. The caller passes a stable arena and
+        // `name` may be freed as soon as its state.json document is deinit'd,
+        // so own a copy for the lifetime of this scan/result.
+        const key = try self.alloc.dupe(u8, name);
+        try self.states.put(self.alloc, key, .{ .integer = cur + 1 });
     }
 
     fn value(self: *TxScan, alloc: Allocator) !util.Value {
@@ -37,7 +41,10 @@ const TxScan = struct {
         try util.putInt(&o, "unsafe", self.unsafe);
         var states = util.objAlloc(alloc);
         var it = self.states.iterator();
-        while (it.next()) |e| try states.object.put(util.scratch(), e.key_ptr.*, e.value_ptr.*);
+        while (it.next()) |e| {
+            const key = try alloc.dupe(u8, e.key_ptr.*);
+            try states.object.put(alloc, key, e.value_ptr.*);
+        }
         try util.put(&o, "states", states);
         return o;
     }
@@ -62,7 +69,10 @@ fn bundleIntegrity(alloc: Allocator, w: []const u8) ?[]const u8 {
     const rpath = std.fmt.allocPrint(alloc, "{s}/result.json", .{w}) catch return null;
     const cpath = std.fmt.allocPrint(alloc, "{s}/receipt.json", .{w}) catch return null;
     if (!fs.isRegularNoFollow(rpath) or !fs.isRegularNoFollow(cpath)) return null;
-    return util.getStr(data, "terminalState");
+    const terminal = util.getStr(data, "terminalState") orelse return null;
+    // The parsed document dies with `defer parsed.deinit()`; the caller uses
+    // this string for state classification, so return an owned copy.
+    return alloc.dupe(u8, terminal) catch null;
 }
 
 pub fn scanTransactions(alloc: Allocator, root: []const u8, delivery_file: ?[]const u8) !util.Value {
@@ -71,6 +81,10 @@ pub fn scanTransactions(alloc: Allocator, root: []const u8, delivery_file: ?[]co
     if (!fs.isDirNoFollow(root)) return scan.value(alloc);
     const names = fs.listNames(alloc, root) catch return scan.value(alloc);
     for (names) |name| {
+        // Installer journals/candidate trees are not Apply transactions. They
+        // are root-private and have no state.json; counting them as corrupt
+        // would force a permanent false recovery state on every fresh install.
+        if (std.mem.startsWith(u8, name, ".upgrade-")) continue;
         const w = std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, name }) catch continue;
         if (!fs.isDirNoFollow(w)) continue;
         scan.total += 1;
@@ -89,7 +103,12 @@ pub fn scanTransactions(alloc: Allocator, root: []const u8, delivery_file: ?[]co
                 scan.unsafe += 1;
                 continue;
             };
-            state_name = raw;
+            // Own the state name: parsed.deinit() runs at scope exit before
+            // bump/classification below.
+            state_name = alloc.dupe(u8, raw) catch {
+                scan.unsafe += 1;
+                continue;
+            };
         } else |_| {
             scan.unsafe += 1;
             continue;

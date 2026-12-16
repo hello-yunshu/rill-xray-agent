@@ -68,17 +68,35 @@ def sync_provenance() -> list[str]:
 
 
 def sync_payload() -> list[str]:
+    """Remove retired Python/launcher payload files from the canonical payload.
+
+    Python reference/tests may remain in the source checkout, but are not a
+    second production release target. The explicit removal contract lets a
+    downstream synchronizer delete only these owned payload subtrees. The
+    empty rill_payload/bin directory is kept for installer staging semantics;
+    actual entrypoints ship as verified static ELFs under assets/zig.
+    """
     changed = []
-    PAYLOAD_PY.mkdir(parents=True, exist_ok=True)
-    for src in sorted(SOURCE_PY.glob('*.py')):
-        dst = PAYLOAD_PY / src.name
-        if not dst.exists() or canonical_bytes(dst.read_bytes()) != canonical_bytes(src.read_bytes()):
-            shutil.copy2(src, dst)
-            changed.append(f'payload: {src.name}')
-    for stale in sorted(PAYLOAD_PY.glob('*.py')):
-        if not (SOURCE_PY / stale.name).exists():
-            stale.unlink()
-            changed.append(f'payload-remove: {stale.name}')
+    if PAYLOAD_PY.exists():
+        shutil.rmtree(PAYLOAD_PY)
+        changed.append('payload-remove-tree: python/rill_xray_agent')
+    rollback = REPO_FILES / 'rill_payload' / 'python' / 'rollback_bin'
+    if rollback.exists():
+        shutil.rmtree(rollback)
+        changed.append('payload-remove-tree: python/rollback_bin')
+    python_root = REPO_FILES / 'rill_payload' / 'python'
+    if python_root.exists():
+        shutil.rmtree(python_root)
+        changed.append('payload-remove-tree: python')
+    payload_bin = REPO_FILES / 'rill_payload' / 'bin'
+    if payload_bin.exists():
+        for entry in payload_bin.iterdir():
+            if entry.is_file() or entry.is_symlink():
+                entry.unlink()
+                changed.append(f'payload-remove-file: bin/{entry.name}')
+            elif entry.is_dir():
+                shutil.rmtree(entry)
+                changed.append(f'payload-remove-tree: bin/{entry.name}')
     return changed
 
 

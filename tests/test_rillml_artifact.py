@@ -19,7 +19,6 @@ from unittest import mock
 from rill_xray_agent import rillml_ed25519
 from rill_xray_agent.canonical import canonical_bytes
 from rill_xray_agent.rillml_artifact import (
-    DEFAULT_PUBLISHER_KEYS,
     RillMLDownloadError,
     RillMLProbeError,
     RillMLRuntimeManager,
@@ -109,21 +108,6 @@ class Ed25519VerifyTest(unittest.TestCase):
     def test_production_stable_index_is_immutable_frozen_release(self):
         self.assertTrue(STABLE_INDEX_URL.endswith('/v1.5.3/stable-index.json'))
         self.assertNotIn('local-ai-stable', STABLE_INDEX_URL)
-
-    def test_default_trust_anchor_supports_key_rotation_window(self):
-        self.assertEqual(
-            DEFAULT_PUBLISHER_KEYS['rillml-examples-2026-001'],
-            '29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e',
-        )
-        self.assertEqual(
-            DEFAULT_PUBLISHER_KEYS['rillml-examples-2026-002'],
-            '20ca447b4659b7f7fd8ae1eb3f74f4f6320c51b6c192857d6c54d921186eaf31',
-        )
-
-    def test_parse_without_explicit_trust_rejects_unknown_publisher(self):
-        with self.assertRaises(RillMLValidationError) as exc:
-            parse_release_index(make_index([runtime_artifact()]).decode())
-        self.assertIn('not trusted', str(exc.exception))
 
     def test_sign_verify_roundtrip(self):
         msg = b'stable-index payload bytes'

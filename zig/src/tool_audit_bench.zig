@@ -150,7 +150,8 @@ pub fn main(init: std.process.Init) !void {
     var total: u64 = 0;
     for (times) |t| total += t;
     const n: f64 = @floatFromInt(appends);
-    try emit(alloc, 
+    try emit(
+        alloc,
         "{{\"events\":{d},\"appends\":{d},\"totalMs\":{d:.3},\"meanMs\":{d:.4},\"p50Ms\":{d:.4},\"p95Ms\":{d:.4},\"maxMs\":{d:.4}}}\n",
         .{
             count,

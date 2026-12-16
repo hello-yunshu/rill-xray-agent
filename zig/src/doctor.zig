@@ -280,46 +280,24 @@ pub const Doctor = struct {
     pub fn diagnose(self: *Doctor) !util.Value {
         // 1 recovery required
         if (!(util.getBool(self.health, "canRecommend") orelse false)) {
-            return self.result("degraded", "high", "RECOVERY_REQUIRED", "high",
-                try self.strArr(&[_][]const u8{"Rill internal recovery is required before advisory diagnosis."}),
-                try self.strArr(&[_][]const u8{"Recommendations are suppressed until Runtime recovery completes."}),
-                try self.strArr(&[_][]const u8{"RUN_RECOVERY"}),
-                try self.strArr(&[_][]const u8{"Rill internal recovery is required."}),
-                "Runtime recovery is required before diagnosis; no advisory action is available.");
+            return self.result("degraded", "high", "RECOVERY_REQUIRED", "high", try self.strArr(&[_][]const u8{"Rill internal recovery is required before advisory diagnosis."}), try self.strArr(&[_][]const u8{"Recommendations are suppressed until Runtime recovery completes."}), try self.strArr(&[_][]const u8{"RUN_RECOVERY"}), try self.strArr(&[_][]const u8{"Rill internal recovery is required."}), "Runtime recovery is required before diagnosis; no advisory action is available.");
         }
         // 2 missing
         if (util.eql(self.observationStatus(), "missing")) {
-            return self.result("insufficient-evidence", "info", "MISSING_OBSERVATION", "insufficient-evidence",
-                try self.strArr(&[_][]const u8{"No current safe observation is available."}),
-                try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}),
-                try self.strArr(&[_][]const u8{"Diagnosis is impossible without a current observation."}),
-                "No recent observation is available to diagnose.");
+            return self.result("insufficient-evidence", "info", "MISSING_OBSERVATION", "insufficient-evidence", try self.strArr(&[_][]const u8{"No current safe observation is available."}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{"Diagnosis is impossible without a current observation."}), "No recent observation is available to diagnose.");
         }
         // 3 invalid time
         if (util.eql(self.observationStatus(), "invalid")) {
-            return self.result("insufficient-evidence", "info", "INVALID_OBSERVATION_TIME", "insufficient-evidence",
-                try self.strArr(&[_][]const u8{"The observation timestamp is missing or in the future."}),
-                try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}),
-                try self.strArr(&[_][]const u8{"The observation cannot be used as current evidence."}),
-                "The observation timestamp is invalid; evidence is insufficient.");
+            return self.result("insufficient-evidence", "info", "INVALID_OBSERVATION_TIME", "insufficient-evidence", try self.strArr(&[_][]const u8{"The observation timestamp is missing or in the future."}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{"The observation cannot be used as current evidence."}), "The observation timestamp is invalid; evidence is insufficient.");
         }
         // 4 stale
         if (util.eql(self.observationStatus(), "stale")) {
             const fact = try std.fmt.allocPrint(self.alloc, "The observation is older than {d}s.", .{self.freshness});
-            return self.result("insufficient-evidence", "info", "STALE_OBSERVATION", "insufficient-evidence",
-                try self.strArr(&[_][]const u8{fact}),
-                try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}),
-                try self.strArr(&[_][]const u8{"A fresh observation is required for diagnosis."}),
-                "The observation is stale; evidence is insufficient.");
+            return self.result("insufficient-evidence", "info", "STALE_OBSERVATION", "insufficient-evidence", try self.strArr(&[_][]const u8{fact}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{"A fresh observation is required for diagnosis."}), "The observation is stale; evidence is insufficient.");
         }
         // 5 unsafe path
         if (self.unsafePath()) {
-            return self.result("degraded", "high", "UNSAFE_PATH", "high",
-                try self.strArr(&[_][]const u8{"An unsafe path was detected in the host configuration tree."}),
-                try self.strArr(&[_][]const u8{"The configuration tree is not safe to inspect."}),
-                try self.strArr(&[_][]const u8{"SAFE_INSPECTION"}),
-                try self.strArr(&[_][]const u8{"No actionable recommendation beyond safe host inspection."}),
-                "An unsafe path was detected; inspection must be done safely.");
+            return self.result("degraded", "high", "UNSAFE_PATH", "high", try self.strArr(&[_][]const u8{"An unsafe path was detected in the host configuration tree."}), try self.strArr(&[_][]const u8{"The configuration tree is not safe to inspect."}), try self.strArr(&[_][]const u8{"SAFE_INSPECTION"}), try self.strArr(&[_][]const u8{"No actionable recommendation beyond safe host inspection."}), "An unsafe path was detected; inspection must be done safely.");
         }
         // 6 both services down
         var required_components: usize = 0;
@@ -334,17 +312,9 @@ pub const Doctor = struct {
                 if (correlated) {
                     var lim = try self.timelineLimitation();
                     try util.append(&lim, .{ .string = "Correlation is not proof of cause." });
-                    return self.result("fault", "high", "BOTH_SERVICES_DOWN", "high",
-                        try self.strArr(&[_][]const u8{ "Xray and Nginx services are both inactive.", "A recent configuration change is recorded in the window." }),
-                        try self.strArr(&[_][]const u8{"The recent configuration change is a likely contributor."}),
-                        try self.strArr(&[_][]const u8{"CHECK_HOST_SERVICES"}), lim,
-                        "Both Xray and Nginx are inactive after a recent configuration change.");
+                    return self.result("fault", "high", "BOTH_SERVICES_DOWN", "high", try self.strArr(&[_][]const u8{ "Xray and Nginx services are both inactive.", "A recent configuration change is recorded in the window." }), try self.strArr(&[_][]const u8{"The recent configuration change is a likely contributor."}), try self.strArr(&[_][]const u8{"CHECK_HOST_SERVICES"}), lim, "Both Xray and Nginx are inactive after a recent configuration change.");
                 }
-                return self.result("fault", "high", "BOTH_SERVICES_DOWN", "medium",
-                    try self.strArr(&[_][]const u8{"Xray and Nginx services are both inactive."}),
-                    try self.strArr(&[_][]const u8{"Without a recent configuration change, a host/system/service-layer issue is likely."}),
-                    try self.strArr(&[_][]const u8{"CHECK_HOST_SERVICES"}), try self.timelineLimitation(),
-                    "Both Xray and Nginx are inactive; a host or service-layer issue is likely.");
+                return self.result("fault", "high", "BOTH_SERVICES_DOWN", "medium", try self.strArr(&[_][]const u8{"Xray and Nginx services are both inactive."}), try self.strArr(&[_][]const u8{"Without a recent configuration change, a host/system/service-layer issue is likely."}), try self.strArr(&[_][]const u8{"CHECK_HOST_SERVICES"}), try self.timelineLimitation(), "Both Xray and Nginx are inactive; a host or service-layer issue is likely.");
             }
         }
         // 7 validation failure
@@ -370,11 +340,7 @@ pub const Doctor = struct {
                     limitations = try self.timelineLimitation();
                     confidence = "medium";
                 }
-                return self.result("healthy", "info", "CONFIG_CHANGED_HEALTHY", confidence,
-                    try self.strArr(&[_][]const u8{"A configuration fingerprint changed recently."}),
-                    try self.strArr(&[_][]const u8{"All validations pass and services are active; no fault is indicated."}),
-                    try self.strArr(&[_][]const u8{}), limitations,
-                    "Configuration changed but everything is healthy.");
+                return self.result("healthy", "info", "CONFIG_CHANGED_HEALTHY", confidence, try self.strArr(&[_][]const u8{"A configuration fingerprint changed recently."}), try self.strArr(&[_][]const u8{"All validations pass and services are active; no fault is indicated."}), try self.strArr(&[_][]const u8{}), limitations, "Configuration changed but everything is healthy.");
             }
         }
         // 10 healthy
@@ -385,11 +351,7 @@ pub const Doctor = struct {
                 limitations = try self.timelineLimitation();
                 confidence = "medium";
             }
-            return self.result("healthy", "info", "HEALTHY", confidence,
-                try self.strArr(&[_][]const u8{"Validations pass and services are active."}),
-                try self.strArr(&[_][]const u8{"No relevant recent failure is indicated."}),
-                try self.strArr(&[_][]const u8{}), limitations,
-                "All observed services are healthy.");
+            return self.result("healthy", "info", "HEALTHY", confidence, try self.strArr(&[_][]const u8{"Validations pass and services are active."}), try self.strArr(&[_][]const u8{"No relevant recent failure is indicated."}), try self.strArr(&[_][]const u8{}), limitations, "All observed services are healthy.");
         }
         // 11 insufficient evidence
         const facts = try self.insufficientList();
@@ -400,10 +362,7 @@ pub const Doctor = struct {
         var all_facts = util.arrAlloc(self.alloc);
         try util.append(&all_facts, .{ .string = head });
         for (facts.array.items) |f| try util.append(&all_facts, f);
-        return self.result("insufficient-evidence", "info", "INSUFFICIENT_EVIDENCE", "insufficient-evidence",
-            all_facts, try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}),
-            try self.strArr(&[_][]const u8{"Diagnosis cannot be completed on the available evidence."}),
-            "Available evidence is insufficient for a diagnosis.");
+        return self.result("insufficient-evidence", "info", "INSUFFICIENT_EVIDENCE", "insufficient-evidence", all_facts, try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{}), try self.strArr(&[_][]const u8{"Diagnosis cannot be completed on the available evidence."}), "Available evidence is insufficient for a diagnosis.");
     }
 
     fn validationFailure(self: *Doctor, component: []const u8) !?util.Value {

@@ -214,7 +214,8 @@ check "config defaults routeAssist=false" test "$(cfg routeAssistEnabled)" = "Fa
 check "config defaults boundedAuto=false" test "$(cfg boundedAutoAllowed)" = "False"
 check "config defaults localOnly=true" test "$(cfg localOnly)" = "True"
 check "config mode=observe-only" test "$(cfg mode)" = "observe-only"
-check "installed version == ${VERSION}" python3 -c 'import sys; sys.path.insert(0,"/opt/rill-xray-agent/python"); import rill_xray_agent as m; assert m.__version__==sys.argv[1], m.__version__' "$VERSION"
+check "installed implementation is native Zig ELF" bash -c 'file /opt/rill-xray-agent/bin/rill-xray-agent 2>/dev/null | grep -q "ELF" || readelf -h /opt/rill-xray-agent/bin/rill-xray-agent >/dev/null 2>&1'
+check "installed config candidate == ${VERSION}" test "$(rxa_get candidate)" = "$VERSION"
 
 echo "=== RillML prebuilt native runtime (Batch D) ==="
 check "RillML root current tree + state present" bash -c 'test -d "$1/current" && test -f "$1/state.json"' _ "$RILLML_ROOT"

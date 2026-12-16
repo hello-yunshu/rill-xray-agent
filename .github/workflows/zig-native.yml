@@ -137,11 +137,13 @@ jobs:
             sleep 1
           done
           echo "==> PID1: $(docker exec zigpid1 bash -c 'ps -p 1 -o comm=')"
+          HELPER_SHA=$(sha256sum "integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" | awk '{print $1}')
           docker exec \
             -e BUNDLE="/repo/$BUNDLE_REL" \
             -e BUNDLE_SHA="$BUNDLE_SHA" \
             -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
-            -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
+            -e RILL_XRAY_AGENT_HELPER_FILE="/repo/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" \
+            -e RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA" \
             -e EXPECT_COMMIT="$GITHUB_SHA" \
             zigpid1 bash /repo/qualification/zig-install.sh
 
@@ -190,14 +192,70 @@ jobs:
             sleep 1
           done
           echo "==> PID1: $(docker exec zigfrozen bash -c 'ps -p 1 -o comm=')"
+          HELPER_SHA=$(sha256sum "integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" | awk '{print $1}')
           docker exec \
             -e BUNDLE="/repo/$BUNDLE_REL" \
             -e BUNDLE_SHA="$(cat /tmp/frozen.sha)" \
             -e FROZEN=1 \
             -e FROZEN_COPY="/repo/integrations/xray_bash_onekey/repository_files/assets/rill-xray-agent-xray-bundle.tar.gz" \
             -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
-            -e IPC_CLIENT=/repo/qualification/zig-ipc-client.py \
+            -e RILL_XRAY_AGENT_HELPER_FILE="/repo/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" \
+            -e RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA" \
             zigfrozen bash /repo/qualification/zig-install.sh
+
+  no-python-pid1:
+    # FZ-06/G6: genuinely no python/python2/python3/zig inside two real
+    # systemd PID1 hosts. Python exists only on the GitHub runner control side.
+    name: no-Python PID1 (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian12
+            base: debian:12
+          - name: ubuntu2404
+            base: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build interpreter-free systemd PID1 image
+        run: docker build -t rxa-nopy-${{ matrix.name }} --build-arg BASE=${{ matrix.base }} -f ci/pid1/Dockerfile.nopy ci/pid1
+      - name: Install Zig and build the canonical bundle from THIS commit
+        run: |
+          set -euo pipefail
+          curl -fsSLo /tmp/zig.tar.xz "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+          BUILD_COMMIT="$GITHUB_SHA" ZIG=/opt/zig/zig \
+            OUT_DIR="$PWD/integrations/xray_bash_onekey/assets/zig" \
+            bash scripts/build_zig_targets.sh
+          python3 scripts/sync_xray_payload.py
+          python3 scripts/build_canonical_manifest.py
+          BUNDLE="$PWD/$BUNDLE_REL"
+          sha256sum "$BUNDLE" | awk '{print $1}' > /tmp/bundle.sha
+          HELPER="$PWD/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install"
+          sha256sum "$HELPER" | awk '{print $1}' > /tmp/helper.sha
+      - name: Run native install/manage/upgrade/uninstall without Python
+        run: |
+          set -euo pipefail
+          docker run -d --name nopy-${{ matrix.name }} --privileged --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$PWD:/repo:ro" rxa-nopy-${{ matrix.name }} /sbin/init
+          trap 'docker rm -f nopy-${{ matrix.name }} >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 60); do
+            docker exec nopy-${{ matrix.name }} test -S /run/systemd/private 2>/dev/null && break
+            sleep 1
+          done
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$(cat /tmp/bundle.sha)" \
+            -e HELPER="/repo/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" \
+            -e HELPER_SHA="$(cat /tmp/helper.sha)" \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            nopy-${{ matrix.name }} bash /repo/qualification/native-no-python.sh
 
   qemu:
     # RX-FINAL-01/07: prove the cross-arch payload inside the SAME canonical
@@ -248,10 +306,13 @@ jobs:
           echo "BUNDLE_SHA=$(cat /tmp/bundle.sha)" >> "$GITHUB_ENV"
       - name: Real bootstrap install + business IPC under QEMU (${{ matrix.arch }})
         run: |
+          HELPER_REL="integrations/xray_bash_onekey/assets/zig/${{ matrix.target }}/bin/rill-xray-agent-install"
+          HELPER_SHA=$(sha256sum "$HELPER_REL" | awk '{print $1}')
           docker run --rm --platform "${{ matrix.platform }}" \
             -v "$PWD:/repo:ro" -v "$PWD/${{ env.BUNDLE_REL }}:/bundle/bundle.tar.gz:ro" \
             -e BUNDLE=/bundle/bundle.tar.gz -e BUNDLE_SHA="$BUNDLE_SHA" \
             -e TARGET="${{ matrix.target }}" -e EXPECT_COMMIT="$GITHUB_SHA" \
+            -e HELPER="/repo/$HELPER_REL" -e HELPER_SHA="$HELPER_SHA" \
             "${{ matrix.image }}" sh -eux -c '
               command -v python3 >/dev/null 2>&1 || {
                 apt-get update -qq
@@ -259,8 +320,12 @@ jobs:
               }
               # The ONLY installation input is the canonical bundle via the
               # real bootstrap: no external payload, no source-tree binaries.
+              # Python here is test-side only (IPC client); bootstrap and the
+              # installer never invoke it.
               export RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE"
               export RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA"
+              export RILL_XRAY_AGENT_HELPER_FILE="$HELPER"
+              export RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA"
               export RILL_AGENT_EXPECT_BUILD_COMMIT="$EXPECT_COMMIT"
               DESTDIR=/tmp/root bash /repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh --impl zig
               ls -l /tmp/root/opt/rill-xray-agent/bin/native/

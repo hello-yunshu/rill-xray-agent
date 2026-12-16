@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "task": "RILL_XRAY_AGENT_FULL_ZIG_GOAL_2026-12-16",
+  "baseline": {
+    "fetchedAt": "2026-12-16",
+    "originMain": "a3e929be72f496c03ff615c1fdd627c1306ed272",
+    "tree": "f4b4b6b710016e9bb2432e1abe35e72663e11997",
+    "candidateBranch": "trae/agent-full-zig-native",
+    "historicalPr29Head": "a7618a91169ad27dda1f46e9d62d7e7c82853262",
+    "notes": [
+      "PR #29 is merged; origin/main equals the task-book baseline.",
+      "Remote branch trae/agent-edbe2550b44f4c36 at 389f9e02e9e769f7292c9b3514d209d6f39106c6 has one unrelated external support document and a failing Source Gates run; it is not main and is not used as a base.",
+      "The pre-existing local main checkout at bc6dc3e is stale and was not modified."
+    ]
+  },
+  "productionEntrypoints": [
+    {
+      "name": "rill-xray-agent",
+      "current": "bin/rill-xray-agent -> python/rill_xray_agent/cli.py",
+      "native": "main_cli.zig (planned/in progress)",
+      "contract": "argparse commands, IPC envelope v3, local root RillML lifecycle, JSON/help/errors",
+      "status": "native-complete"
+    },
+    {
+      "name": "rill-xray-agent-runtime",
+      "current": "native Zig; Python fallback",
+      "native": "main_runtime.zig + runtime_service.zig",
+      "contract": "stable IPC/state/audit/WAL",
+      "status": "reused + tx-scan lifetime fix"
+    },
+    {
+      "name": "rill-xray-agent-agent",
+      "current": "native Zig; Python fallback",
+      "native": "main_agent.zig",
+      "contract": "peer UID ACL and method allowlist",
+      "status": "reused"
+    },
+    {
+      "name": "rill-xray-agent-auto-evaluate",
+      "current": "native Zig; Python fallback",
+      "native": "main_auto-evaluate.zig",
+      "contract": "path triggered evaluator",
+      "status": "reused"
+    },
+    {
+      "name": "rill-xray-agent-root-policy",
+      "current": "native implementation exists; installer/manager may select Python",
+      "native": "main_root-policy.zig + policy.zig",
+      "contract": "status/confirm/revoke/safe-disable/fuse/reset/mode/route-stage, epoch/audit/projection",
+      "status": "native-complete differential pass"
+    },
+    {
+      "name": "rill-xray-agent-apply",
+      "current": "Python route_executor.py; native refuses after gates",
+      "native": "apply.zig + route compiler/root transaction (in progress)",
+      "contract": "spool safety, release/root/config/generation/intent gates, candidate pretest, durable transaction, restart, receipt, recovery",
+      "status": "native-complete pending final matrix rerun"
+    },
+    {
+      "name": "rill-xray-agent-observe",
+      "current": "scripts/rill_xray_agent_observe.py plus 5 Python modules",
+      "native": "main_observer.zig (in progress)",
+      "contract": "lock, journal/recovery/checkpoint, safe tree/topology projection, xray/nginx/systemctl metadata",
+      "status": "native-complete; native concurrency/path/projection tests"
+    },
+    {
+      "name": "rill-xray-agent-manage",
+      "current": "Python heredocs inside rill_xray_agent_manager.sh and verify.sh",
+      "native": "main_manage.zig (in progress)",
+      "contract": "config/mode/candidate/observer/health/auto/status/JSON helper rules; shell retains UI/dispatch",
+      "status": "native-complete; verify-static ELF/record fixes"
+    },
+    {
+      "name": "rill-xray-agent-rillml",
+      "current": "rillml_artifact.py + rillml_ed25519.py via CLI",
+      "native": "rillml.zig (in progress)",
+      "contract": "pinned index/key/signature/API/arch/download/staging/probe/lock/current/rollback/recovery",
+      "status": "native-complete; 17 black-box + root permission pass"
+    },
+    {
+      "name": "native payload/bootstrap verifier",
+      "current": "native_payload_check.py and Python tarfile pre-extraction",
+      "native": "planned native verify/bootstrap tool",
+      "contract": "exact manifest/ELF rules plus archive member safety, bounded extraction and independent outer SHA pin",
+      "status": "native archive/manifest/ELF verifier + external helper pin"
+    }
+  ],
+  "shellDependencies": [
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_manager.sh",
+      "functions": [
+        "rxa_get",
+        "rxa_set",
+        "rxa_rillml_status_display",
+        "rxa_root_policy_ok",
+        "rxa_root_policy_route_stage",
+        "rxa_capability_present",
+        "rxa_candidate_guard",
+        "rxa_verify_runtime_mode",
+        "rxa_observe_valid",
+        "rxa_observe_fresh",
+        "rxa_mode_state_matches_target",
+        "rxa_apply_mode",
+        "rxa_status_json",
+        "rxa_auto_status",
+        "rxa_verify_live_contract",
+        "rxa_diagnosis_summary",
+        "rxa_health_label",
+        "rxa_confidence_label",
+        "rxa_diagnose_display"
+      ],
+      "classification": "business rules in native manage; shell retains menu/display/systemctl/confirmation"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh",
+      "functions": [
+        "saved mode",
+        "native_triple/stage_native",
+        "unit_exec_args",
+        "payload validation",
+        "upgrade backup/restore"
+      ],
+      "classification": "thin download/account/systemd shell; native saved-mode/payload/stage-check/unit argv"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_verify.sh",
+      "functions": [
+        "static_check",
+        "runtime_check"
+      ],
+      "classification": "native identity/schema/live contract; no py_compile or Python JSON"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh",
+      "functions": [
+        "bundle SHA pin",
+        "tar member validation",
+        "safe extraction"
+      ],
+      "classification": "native durable intent; deferred payload removal after committed marker"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_uninstall.sh",
+      "functions": [
+        "intent journal",
+        "remove Rill",
+        "host verification",
+        "commit/abort"
+      ],
+      "classification": "native observer ExecStart"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/systemd/rill-xray-agent-xray-observe.service",
+      "functions": [
+        "ExecStart=/usr/bin/python3 ... observe.py"
+      ],
+      "classification": "switch to fixed native observer entry"
+    }
+  ],
+  "releaseContract": {
+    "routeAssist": {
+      "supported": true,
+      "released": false
+    },
+    "boundedAuto": {
+      "supported": true,
+      "released": false
+    },
+    "defaultMode": "observe-only",
+    "productionRuntimeArgs": [
+      "--max-completed 4096",
+      "--ledger-max-entries 65536",
+      "--ledger-max-bytes 67108864",
+      "--replay-protection-seconds 21600"
+    ]
+  },
+  "evidence": {
+    "externalDirectory": "/tmp/rxa-full-zig-evidence",
+    "baselinePythonTests": "running at ledger creation; raw log and exit code retained externally",
+    "helpFixtures": "/tmp/rxa-full-zig-evidence/fz00/help",
+    "finalEvidenceDirectory": "docs/full-zig/acceptance.md + /mnt/storage/rxa-full-zig (raw logs)",
+    "applyMatrix": "104 PASS before runtime fix; runtime recovery 4 PASS after fix; final rerun pending"
+  }
+}

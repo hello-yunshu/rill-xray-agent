@@ -3,7 +3,7 @@
 
 Used by CI to prove that the bundle installed by the PID1/QEMU jobs is the one
 built from THIS checkout: every payload manifest must carry the full workflow
-commit, the tracked-source closure digest, and exactly the four production
+commit, the tracked-source closure digest, and exactly the production
 entrypoints (validated with the same strict checker the installer runs).
 
 Run:

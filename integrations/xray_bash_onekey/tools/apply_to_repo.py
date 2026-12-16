@@ -36,44 +36,24 @@ rill_xray_agent_manager=${RILL_XRAY_AGENT_MANAGER:-/etc/rill-xray-agent/scripts/
 # or a missing dispatch fails closed. This is the semantic capability check
 # that complements (not replaces) the numeric schema floor.
 rxa_capability_present() {
-    local candidate=${1:-} cap=${2:-}
-    case "${cap}" in
-        status)       grep -qE '^[[:space:]]*--rill-agent-status\)[[:space:]]*rxa_dispatch status' "${candidate}" ;;
-        verify)       grep -qE '^[[:space:]]*--rill-agent-verify\)[[:space:]]*rxa_dispatch verify' "${candidate}" ;;
-        mode)         grep -qE '^[[:space:]]*--rill-agent-safe-disable\)[[:space:]]*rxa_dispatch mode safe-disabled' "${candidate}" ;;
-        safe-disable) grep -qE '^[[:space:]]*--rill-agent-safe-disable\)[[:space:]]*rxa_dispatch mode safe-disabled' "${candidate}" ;;
-        uninstall-v2) grep -qE '^[[:space:]]*--rill-agent-uninstall\)[[:space:]]*rxa_dispatch uninstall' "${candidate}" ;;
-        diagnose)     grep -qE '^[[:space:]]*--rill-agent-diagnose\)[[:space:]]*rxa_dispatch diagnose' "${candidate}" ;;
-        timeline)     grep -qE '^[[:space:]]*--rill-agent-timeline\)[[:space:]]*rxa_dispatch timeline' "${candidate}" ;;
-        *) return 1 ;;
-    esac
+    "${RILL_XRAY_AGENT_MANAGE:-/opt/rill-xray-agent/bin/rill-xray-agent-manage}" \
+        capability-present "${1:-}" "${2:-}"
 }
 rxa_candidate_guard() {
     # Validates a freshly downloaded install.sh candidate before it is ever
-    # allowed to replace the running script. Returns 0 only when every
-    # integration anchor and the shell syntax check succeed.
-    local candidate=${1:-} block rtmp rc cand_schema cap
+    # allowed to replace the running script. Native schema/capability/anchor
+    # checks are followed by the isolated semantic runtime probe below.
+    local candidate=${1:-} block rtmp rc
     [[ -f "${candidate}" ]] || return 1
-    bash -n "${candidate}" 2>/dev/null || return 1
-    # P1-2: schema floor (>=, never strict equality). A missing/non-numeric
-    # schema marker, or one below RILL_XRAY_AGENT_INTEGRATION_SCHEMA_FLOOR,
-    # fails closed.
-    cand_schema=$(sed -n 's/^RILL_XRAY_AGENT_INTEGRATION_SCHEMA=\([0-9][0-9]*\)$/\1/p' "${candidate}" | head -n1)
-    [[ "${cand_schema}" =~ ^[0-9]+$ ]] || return 1
-    (( cand_schema >= RILL_XRAY_AGENT_INTEGRATION_SCHEMA_FLOOR )) || return 1
-    # P1-2: capability floor. Every required capability must be present as a
-    # real off-line dispatch branch -- a comment or a bare string is not
-    # enough. Version is irrelevant: a higher schema keeps passing as long as
-    # all required capabilities are really there.
-    for cap in ${RILL_XRAY_AGENT_REQUIRED_CAPABILITIES}; do
-        rxa_capability_present "${candidate}" "${cap}" || return 1
-    done
-    grep -qE '^[[:space:]]*9\)[[:space:]]*rxa_menu' "${candidate}" || return 1
-    grep -qE '^[[:space:]]*--rill-agent-status\)[[:space:]]*rxa_dispatch' "${candidate}" || return 1
+    RILL_XRAY_AGENT_INTEGRATION_SCHEMA_FLOOR="${RILL_XRAY_AGENT_INTEGRATION_SCHEMA_FLOOR}" \
+    RILL_XRAY_AGENT_REQUIRED_CAPABILITIES="${RILL_XRAY_AGENT_REQUIRED_CAPABILITIES}" \
+        "${RILL_XRAY_AGENT_MANAGE:-/opt/rill-xray-agent/bin/rill-xray-agent-manage}" \
+            guard-static "${candidate}" || return 1
     block=$(sed -n '/^# [B]EGIN RILL XRAY AGENT INTEGRATION$/,/^# [E]ND RILL XRAY AGENT INTEGRATION$/p' "${candidate}")
     [[ -n "${block}" ]] || return 1
     rtmp=$(mktemp -d) || return 1
     if RILL_XRAY_AGENT_PROBE_BLOCK="${block}" RILL_XRAY_AGENT_PROBE_ROOT="${rtmp}" \
+        RILL_XRAY_AGENT_MANAGE="${RILL_XRAY_AGENT_MANAGE:-/opt/rill-xray-agent/bin/rill-xray-agent-manage}" \
         bash -c '
 set -u
 rt=${RILL_XRAY_AGENT_PROBE_ROOT}
@@ -101,23 +81,8 @@ printf "LISTEN 0 4096 0.0.0.0:61001 0.0.0.0:* inet sshd\n"
 printf "LISTEN 0 4096 0.0.0.0:61002 0.0.0.0:* inet sshd\n"
 JEOF
 cat > "${rt}/bin/jq" <<JQEOF
-#!/usr/bin/env python3
-import json,sys
-args=list(sys.argv[1:])
-arg={}
-while "--arg" in args:
-    i=args.index("--arg"); arg[args[i+1]]=args[i+2]; args=args[:i]+args[i+3:]
-args=[a for a in args if not a.startswith("-") and a!="--"]
-flt=args[0]
-if len(args)>1:
-    d=json.load(open(args[1]))
-else:
-    d=json.load(sys.stdin)
-if flt==".":
-    print(json.dumps(d,separators=(",",":"))); sys.exit(0)
-name=flt.split(".")[-1].split("//")[0].strip().strip(chr(34))
-if name.startswith("[$"): name=arg.get(name[2:-1],"")
-if isinstance(d,dict) and name in d: print(d[name])
+#!/usr/bin/env bash
+exec "${RILL_XRAY_AGENT_MANAGE}" jq "\$@"
 JQEOF
 chmod +x "${rt}"/bin/*
 export PATH="${rt}/bin:${PATH}"
@@ -250,78 +215,24 @@ rxa_reconfigure_leave() {
     if [[ "$rc" == 0 ]] && rxa_host_healthy; then
         rxa_apply_mode "$mode" >/dev/null 2>&1 || true
         RILL_XRAY_AGENT_OUTPUT="$(rxa_observe_out)" \
-            bash "$(rxa_agent_dir)/scripts/rill_xray_agent_observe.py" >/dev/null 2>&1 || true
+            "${RILL_XRAY_AGENT_OBSERVER:-/opt/rill-xray-agent/bin/rill-xray-agent-observer}" >/dev/null 2>&1 || true
         return 0
     fi
     if [[ "$rc" == 0 ]]; then
         echo 'Rill Xray Agent: host health check failed; staying observe-only' >&2
         RILL_XRAY_AGENT_OUTPUT="$(rxa_observe_out)" \
-            bash "$(rxa_agent_dir)/scripts/rill_xray_agent_observe.py" >/dev/null 2>&1 || true
+            "${RILL_XRAY_AGENT_OBSERVER:-/opt/rill-xray-agent/bin/rill-xray-agent-observer}" >/dev/null 2>&1 || true
         return 1
     fi
     return 0
 }
 rxa_host_healthy() {
-    # Mode-aware host health check. The required components are derived only
-    # from install_config.json and the active install mode. Returns 0 only
-    # when every required component is verifiably healthy. Untestable states
-    # (systemctl/binary/config missing, config unparseable) are NEVER
-    # "healthy": they return 1. Modes that do not require Nginx must not
-    # require it here.
-    local cfg="${RILL_XRAY_AGENT_INSTALL_CONFIG:-${xray_install_config_file:-}}"
-    local xray_bin="${RILL_XRAY_AGENT_XRAY_BIN:-${xray_bin_dir:-}/xray}"
-    local xray_cfg="${RILL_XRAY_AGENT_XRAY_CONF:-${xray_conf:-}}"
-    local nginx_bin="${RILL_XRAY_AGENT_NGINX_BIN:-${nginx_dir:-}/sbin/nginx}"
-    local nginx_cfg="${RILL_XRAY_AGENT_NGINX_CONF:-${nginx_main_conf:-/usr/local/nginx/conf/nginx.conf}}"
-    local logs="${RILL_XRAY_AGENT_LOG_DIR:-/etc/idleleo/logs}"
-    local json tls reality nginx_required=0 mark port
-    local fake_active fake_listen
-    # Test-only health shim (used only by CI sandbox tests, never set by
-    # production callers): when FAKE_ACTIVE/FAKE_LISTEN are non-empty the
-    # unit-activity and port-listening probes read from those env vars
-    # instead of the live system. Real systems keep the full checks.
-    fake_active=${FAKE_ACTIVE:-}
-    fake_listen=${FAKE_LISTEN:-}
-    _rxa_active() { [[ -z "$fake_active" ]] && { systemctl -q is-active "$1" 2>/dev/null; return; }
-                    case " $fake_active " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
-    _rxa_listening() { [[ -z "$fake_listen" ]] && { ss -ltnH 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${1}\$"; return; }
-                    case " $fake_listen " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
-    command -v systemctl >/dev/null 2>&1 || return 1
-    [[ -n "$cfg" && -f "$cfg" ]] || return 1
-    json=$(jq -c . "$cfg" 2>/dev/null) || return 1
-    tls=$(printf '%s' "$json" | jq -r '.tls // empty' 2>/dev/null)
-    reality=$(printf '%s' "$json" | jq -r '.reality_add_nginx // empty' 2>/dev/null)
-    [[ "$tls" == "TLS" || "$reality" == "on" ]] && nginx_required=1
-    [[ -x "$xray_bin" ]] || return 1
-    [[ -f "$xray_cfg" ]] || return 1
-    "$xray_bin" run -test -config "$xray_cfg" >/dev/null 2>&1 || return 1
-    _rxa_active xray || return 1
-    port=$(printf '%s' "$json" | jq -r '.port // empty' 2>/dev/null)
-    if [[ -n "$port" && "$port" != "null" ]]; then
-        if ! _rxa_listening "$port"; then
-            echo "Rill Xray Agent: Xray port ${port} not listening" >&2
-            return 1
-        fi
-    fi
-    for mark in update_failed.mark restore_failed.mark rollback_unverified.mark; do
-        [[ -f "${logs}/${mark}" ]] && return 1
-    done
-    if (( nginx_required )); then
-        [[ -x "$nginx_bin" ]] || return 1
-        "$nginx_bin" -t -c "$nginx_cfg" >/dev/null 2>&1 || return 1
-        _rxa_active nginx || return 1
-        for port in ws_port grpc_port xhttp_port; do
-            port=$(printf '%s' "$json" | jq -r --arg k "$port" '.[$k] // empty' 2>/dev/null)
-            if [[ -n "$port" && "$port" != "null" ]]; then
-                if ! _rxa_listening "$port"; then
-                    echo "Rill Xray Agent: Nginx port ${port} not listening" >&2
-                    return 1
-                fi
-            fi
-        done
-    fi
-    return 0
+    # Native mode-aware host health: strict install JSON, real Xray/Nginx
+    # config tests, unit activity, required listening ports and failure marks.
+    export RILL_XRAY_AGENT_LOG_DIR="${RILL_XRAY_AGENT_LOG_DIR:-/etc/idleleo/logs}"
+    "${RILL_XRAY_AGENT_MANAGE:-/opt/rill-xray-agent/bin/rill-xray-agent-manage}" host-health
 }
+
 rxa_host_post_verify() {
     # Host-uninstall post-verify: called after the host removal phase and
     # before commit. Returns 0 only when the host components are actually
@@ -361,7 +272,7 @@ rxa_uninstall_prepare() {
     [[ -f "${home}/config.json" ]] || return 0
     rxa_apply_mode observe-only >/dev/null 2>&1 || return 1
     RILL_XRAY_AGENT_OUTPUT="$(rxa_observe_out)" \
-        bash "${home}/scripts/rill_xray_agent_observe.py" >/dev/null 2>&1 || true
+        "${RILL_XRAY_AGENT_OBSERVER:-/opt/rill-xray-agent/bin/rill-xray-agent-observer}" >/dev/null 2>&1 || true
     rxa_write_uninstall_intent_atomic prepared replace \
         || { echo 'Rill Agent: prepare intent not durable; uninstall aborted' >&2; return 1; }
     return 0
@@ -395,36 +306,8 @@ rxa_write_uninstall_intent_atomic() {
     dir="$(rxa_root "${RILL_XRAY_AGENT_STATE:-/var/lib/rill-xray-agent-runtime}")"
     dest="${dir}/uninstall.intent.json"
     install -d -m 0750 "${dir}" 2>/dev/null || return 1
-    python3 - "$phase" "$mode" "$dir" "$dest" <<'PY' || return 1
-import os,sys,tempfile,time
-phase,mode,d,dest=sys.argv[1:]
-fd,tmp=tempfile.mkstemp(prefix='.uninstall.intent.',dir=d)
-try:
-    with os.fdopen(fd,'w') as out:
-        if mode=='append':
-            try:
-                with open(dest,'rb') as existing:
-                    out.write(existing.read().decode('utf-8','replace'))
-            except OSError:
-                pass
-        out.write('{"schemaVersion":1,"intent":"uninstall","phase":"%s","atEpochSeconds":%d}\n'
-                  % (phase,int(time.time())))
-        out.flush()
-        os.fsync(out.fileno())
-    os.chmod(tmp,0o640)
-    os.replace(tmp,dest)
-    dfd=os.open(d,os.O_DIRECTORY)
-    try:
-        os.fsync(dfd)
-    finally:
-        os.close(dfd)
-except Exception:
-    try:
-        os.unlink(tmp)
-    except OSError:
-        pass
-    sys.exit(1)
-PY
+    "${RILL_XRAY_AGENT_MANAGE:-/opt/rill-xray-agent/bin/rill-xray-agent-manage}" \
+        uninstall-intent "$phase" "$mode" || return 1
 }
 rxa_uninstall_abort() {
     # Host uninstall failed: keep Runtime, audit, config and observation;

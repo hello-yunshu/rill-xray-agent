@@ -33,6 +33,15 @@ pub fn getenv(name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Environment vector for direct `execve` calls. The block installed by the
+/// process entrypoint remains owned by Zig startup for the process lifetime.
+pub fn execEnv() [*:null]const ?[*:0]const u8 {
+    if (@import("builtin").os.tag == .linux) {
+        if (environ_block.block.slice.len != 0) return @ptrCast(environ_block.block.slice.ptr);
+    }
+    return @ptrCast(&[_:null]?[*:0]const u8{null});
+}
+
 pub fn parse(alloc: Allocator, bytes: []const u8) !Parsed {
     return std.json.parseFromSlice(Value, alloc, bytes, .{
         .allocate = .alloc_always,
@@ -314,8 +323,8 @@ pub fn clone(alloc: Allocator, v: Value) !Value {
 // ---------------------------------------------------------------- redaction
 
 pub const SENSITIVE = [_][]const u8{
-    "privatekey", "password", "token", "secret", "uuid",
-    "shortid",   "credential", "authorization", "vless://",
+    "privatekey", "password",   "token",         "secret",   "uuid",
+    "shortid",    "credential", "authorization", "vless://",
 };
 
 fn containsSensitive(haystack: []const u8) bool {

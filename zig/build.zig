@@ -1,11 +1,8 @@
 const std = @import("std");
 
-const BINARIES = [_][]const u8{
-    "runtime",
-    "agent",
-    "apply",
-    "auto-evaluate",
-    "root-policy",
+pub const PRODUCTION_BINARIES = [_][]const u8{
+    "runtime",  "agent",  "cli",    "apply",   "auto-evaluate", "root-policy",
+    "observer", "manage", "rillml", "install",
 };
 
 pub fn build(b: *std.Build) void {
@@ -17,13 +14,36 @@ pub fn build(b: *std.Build) void {
         "audit-legacy-scan",
         "use the legacy full-chain scan on every append (benchmark baseline)",
     ) orelse false;
+    const root_txn_fault_injection = b.option(
+        bool,
+        "root-txn-fault-injection",
+        "compile explicit root-transaction fault points for isolated tests",
+    ) orelse false;
+    const rillml_test_hooks = b.option(
+        bool,
+        "rillml-test-hooks",
+        "build the isolated RillML black-box test entrypoint with fixture hooks",
+    ) orelse false;
+
+    const apply_test_hooks = b.option(
+        bool,
+        "apply-test-hooks",
+        "compile isolated apply process-test hooks",
+    ) orelse false;
 
     const opts = b.addOptions();
     opts.addOption(bool, "audit_legacy_scan", audit_legacy_scan);
+    opts.addOption(bool, "root_txn_fault_injection", root_txn_fault_injection);
+    opts.addOption(bool, "rillml_test_hooks", rillml_test_hooks);
+    opts.addOption(bool, "apply_test_hooks", apply_test_hooks);
 
-    inline for (BINARIES) |name| {
+    inline for (PRODUCTION_BINARIES) |name| {
+        const artifact_name = if (comptime std.mem.eql(u8, name, "cli"))
+            "rill-xray-agent"
+        else
+            b.fmt("rill-xray-agent-{s}", .{name});
         const exe = b.addExecutable(.{
-            .name = b.fmt("rill-xray-agent-{s}", .{name}),
+            .name = artifact_name,
             .root_module = b.createModule(.{
                 .root_source_file = b.path(b.fmt("src/main_{s}.zig", .{name})),
                 .target = target,
@@ -44,7 +64,6 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         }),
-        .linkage = .static,
     });
     bench.root_module.addOptions("build_options", opts);
     b.installArtifact(bench);

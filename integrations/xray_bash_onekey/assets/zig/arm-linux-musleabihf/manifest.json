@@ -6,27 +6,57 @@
   "optimize": "ReleaseSafe",
   "linkage": "static",
   "buildCommit": "",
-  "sourceSha256": "0758ff8a6cd5f0cc346f6435e49058875976c757719e2df7db341a190ba35b1c",
+  "sourceSha256": "2e62334f01f91603c78fbd242dafddd2e6c2dc0fcf0d6d6e70b14749e6d2e2b7",
   "files": [
     {
+      "name": "rill-xray-agent",
+      "bytes": 5096212,
+      "sha256": "32f05f5761c85d563e8bf66af51298c0296f40b153421c8efdae3b5cf3705c33"
+    },
+    {
       "name": "rill-xray-agent-agent",
-      "bytes": 4054988,
-      "sha256": "ec9b00e506409356fca31dd2858cd755b023127a9f7fde8aac39606b9c13e9d3"
+      "bytes": 4055068,
+      "sha256": "3d5adab7bedd295b51b6e8b2ae4ab0436a82d31ada7eecbac741bfab5a43d875"
+    },
+    {
+      "name": "rill-xray-agent-apply",
+      "bytes": 5163404,
+      "sha256": "e2c2ed1b6d6c3f08da7db29eef555aff17e6115f3c7c798717cbb9e8a3a2ed85"
     },
     {
       "name": "rill-xray-agent-auto-evaluate",
-      "bytes": 3870424,
-      "sha256": "40052a6385f681c69379383eab3d7b8cb7d145d34312b47d58beef442e22223a"
+      "bytes": 3870508,
+      "sha256": "b8f8ea215b117100fb0b79338d3ea201bf0db9edccc4826743bfa316634a824d"
+    },
+    {
+      "name": "rill-xray-agent-install",
+      "bytes": 4123100,
+      "sha256": "5131e47de98c7881ec53c12d619efaf7bbee2e1603097e92c449b4eeccda21d3"
+    },
+    {
+      "name": "rill-xray-agent-manage",
+      "bytes": 4694316,
+      "sha256": "5c6da4ab1d134253a6e7e131faa9230011ab8f2ef152b9027925562dc2de3223"
+    },
+    {
+      "name": "rill-xray-agent-observer",
+      "bytes": 4664496,
+      "sha256": "8a81bf23394d20bcd7b5867eba6620e7ec55605315870d91ccd4da20861544e9"
+    },
+    {
+      "name": "rill-xray-agent-rillml",
+      "bytes": 4964616,
+      "sha256": "6483f613fc6615722c027583dd85037b4ebf680b33c5b5ef71aa22f8565ac37c"
     },
     {
       "name": "rill-xray-agent-root-policy",
-      "bytes": 4453700,
-      "sha256": "29cf8673bd716cab33994a95469179eba73d41ff93233213eb4b77b0c874576b"
+      "bytes": 4453228,
+      "sha256": "d6d2cf8f3030461d78291241c4ef563904007565d24ed3c1439d6894a99a8f8e"
     },
     {
       "name": "rill-xray-agent-runtime",
-      "bytes": 6299708,
-      "sha256": "ccea14903f23cc2220241d752e301343da5e115b53e16394e24adfb411ea50b4"
+      "bytes": 6303980,
+      "sha256": "a0bb9cd8de5547819395d29957fac600f6fa61a9d45097670157854513a57549"
     }
   ]
 }

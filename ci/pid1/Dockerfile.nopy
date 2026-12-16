@@ -1,0 +1,16 @@
+# FZ-06/G6: genuinely interpreter-free systemd PID1 qualification image.
+# Python is NOT installed for test harness convenience. The host-side runner
+# drives `docker exec`; every check executed inside this image uses shell and
+# the installed native Agent binaries only.
+ARG BASE=debian:12
+FROM ${BASE}
+ENV container=docker
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      systemd systemd-sysv bash coreutils findutils gawk grep sed tar gzip util-linux \
+      passwd curl ca-certificates procps iproute2 psmisc openssl jq \
+    && rm -rf /var/lib/apt/lists/* \
+    && if command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 \
+       || command -v python2 >/dev/null 2>&1 || command -v zig >/dev/null 2>&1; then \
+         echo 'unexpected interpreter/compiler in no-python image' >&2; exit 1; fi
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

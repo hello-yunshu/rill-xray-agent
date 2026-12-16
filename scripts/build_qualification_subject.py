@@ -29,14 +29,13 @@ and no hardcoded commit in this generator:
     qualificationHarnessSha256
                         sha256("rill:<rillHarnessSha256>\\nxray:<xrayHarnessSha256>")
 
-  rill                  supported Portable Python Runtime production surface
+  rill                  supported static-Zig production surface
     bundleSha256            sha256 of the canonical xray bundle asset bytes
     canonicalManifestSha256 sha256 of CANONICAL_MANIFEST.json bytes
-    productionTreeSha256    deterministic tree digest over the v0.1 supported
-                            production surface: VERSION, bin/, config/,
-                            python/, schemas/, systemd/. Native Rust
-                            (crates/, Cargo.toml) is NOT part of the supported
-                            production identity (nativeRuntimeSupported=false).
+    productionTreeSha256    deterministic tree digest over VERSION, native
+                            source/build inputs, bin/ forwarders, config/,
+                            schemas/, systemd/ and the three prebuilt payloads.
+                            Python is test/reference-only and excluded.
 
   xray                  delivery surface (identity recorded separately)
     installShSha256         sha256 of install.sh bytes
@@ -81,9 +80,12 @@ SUBJECT = ROOT / "qualification" / "QUALIFICATION_SUBJECT.json"
 CANONICAL_MANIFEST = ROOT / "integrations" / "xray_bash_onekey" / "CANONICAL_MANIFEST.json"
 BUNDLE = ROOT / "integrations" / "xray_bash_onekey" / "assets" / "rill-xray-agent-xray-bundle.tar.gz"
 
-# v0.1 supported Portable Python Runtime production surface only. Native Rust
-# (crates/, Cargo.toml) intentionally excluded: nativeRuntimeSupported=false.
-RILL_PRODUCTION_SURFACE = ("VERSION", "bin", "config", "python", "schemas", "systemd")
+# FZ-06: the production surface is the source tree plus the prebuilt native
+# payload identity. Python under python/ is test/reference-only and is not a
+# runtime dependency; the canonical bundle carries the actual static ELFs.
+RILL_PRODUCTION_SURFACE = ("VERSION", "bin", "config", "schemas", "systemd", "zig/src", "zig/build.zig",
+                           "integrations/xray_bash_onekey/assets/zig",
+                           "integrations/xray_bash_onekey/CANONICAL_MANIFEST.json")
 
 RILL_HARNESS_FILES = (
     "tests",

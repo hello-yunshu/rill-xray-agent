@@ -873,7 +873,6 @@ test "a corrupt segment makes duplicate probing an error, never 'absent'" {
     try std.testing.expectError(error.ChainInvalid, log.containsHash(&GENESIS));
 }
 
-
 /// RX-FINAL-06 audit capacity boundary. Small isolated fixture on the production
 /// API (`initSized`): proves the normal path below the cap, the refusal at the
 /// cap, that a refused append never becomes a partial or silently-successful
