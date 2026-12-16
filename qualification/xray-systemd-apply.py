@@ -399,10 +399,11 @@ def phase_install() -> None:
           unit_state(XRAY_SERVICE))
     check("installed apply executor is the frozen native binary",
           APPLY_BIN.is_file() and os.access(APPLY_BIN, os.X_OK), str(APPLY_BIN))
+    installed_unit = Path("/etc/systemd/system/rill-xray-agent-apply.service")
     check("apply oneshot unit is the production unit",
-          "ProtectSystem=strict" in Path(
-              "/etc/systemd/system/rill-xray-agent-apply.service").read_text(),
-          "installed unit")
+          installed_unit.is_file()
+          and "ProtectSystem=strict" in installed_unit.read_text(),
+          str(installed_unit))
 
 
 def phase_policy() -> None:
@@ -579,6 +580,11 @@ def phase_cleanup(server: subprocess.Popen) -> None:
 def main() -> int:
     if os.geteuid() != 0:
         raise SystemExit("this acceptance runs as root inside the PID1 container")
+    if not APPLY_BIN.is_file():
+        raise SystemExit(
+            "the native payload is not installed: install the canonical bundle "
+            "through the real bootstrap before this acceptance"
+        )
     log(f"==> A02 real Xray {XRAY_VERSION} + systemd apply acceptance")
     server = start_http_server()
     try:

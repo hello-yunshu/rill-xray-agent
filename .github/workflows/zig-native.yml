@@ -466,6 +466,22 @@ jobs:
             -e RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA" \
             -e EXPECT_COMMIT="$GITHUB_SHA" \
             xraya02 bash /repo/qualification/zig-install.sh
+      - name: Reinstall the canonical bundle for the apply acceptance
+        run: |
+          set -euo pipefail
+          # The install suite above ends with a purge, so the host is empty here.
+          # Reinstall exactly the same canonical bundle through the real
+          # bootstrap before the apply/recovery acceptance runs.
+          HELPER_SHA=$(sha256sum "integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" | awk '{print $1}')
+          docker exec \
+            -e BUNDLE="/repo/$BUNDLE_REL" \
+            -e BUNDLE_SHA="$(cat /tmp/bundle.sha)" \
+            -e BOOTSTRAP=/repo/integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh \
+            -e RILL_XRAY_AGENT_HELPER_FILE="/repo/integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-install" \
+            -e RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA" \
+            -e EXPECT_COMMIT="$GITHUB_SHA" \
+            xraya02 bash -c 'RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE" RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA" RILL_AGENT_EXPECT_BUILD_COMMIT="$EXPECT_COMMIT" bash "$BOOTSTRAP" --impl zig'
+          docker exec xraya02 bash -lc 'test -x /opt/rill-xray-agent/bin/rill-xray-agent-apply && test -f /etc/systemd/system/rill-xray-agent-apply.service'
       - name: Real Xray apply + crash recovery acceptance
         run: |
           set -euo pipefail
