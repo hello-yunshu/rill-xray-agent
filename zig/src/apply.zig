@@ -93,6 +93,8 @@ const Exec = struct {
                 try put(self.alloc, &o, key, owned);
             }
         } else {
+            // Rejection without a claim still reports the request columns as
+            // null, exactly like the Python oracle's _error_result.
             try put(self.alloc, &o, "recommendationId", .null);
             try put(self.alloc, &o, "configurationGeneration", .null);
             try put(self.alloc, &o, "planSha256", .null);
@@ -103,6 +105,15 @@ const Exec = struct {
 
     fn blocked(self: *Exec, req: ?util.Value, reasons: []const []const u8) !util.Value {
         var o = try self.baseResult("blocked", req);
+        if (req == null) {
+            // A no-request outcome in the Python oracle carries only
+            // {schemaVersion, status, blockedBy, committedAtEpochSeconds};
+            // blocked(with request) does carry the request columns.
+            _ = o.object.orderedRemove("recommendationId");
+            _ = o.object.orderedRemove("configurationGeneration");
+            _ = o.object.orderedRemove("planSha256");
+            _ = o.object.orderedRemove("sourceConfigSha256");
+        }
         var arr = std.json.Array.init(self.alloc);
         for (reasons) |reason| try arr.append(.{ .string = reason });
         try put(self.alloc, &o, "blockedBy", util.Value{ .array = arr });

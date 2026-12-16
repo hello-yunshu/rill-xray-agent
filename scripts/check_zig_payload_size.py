@@ -12,7 +12,19 @@ import sys
 
 # ReleaseSafe static musl budget per entrypoint.
 PER_BINARY_LIMIT = 8 * 1024 * 1024
-TOTAL_LIMIT = 40 * 1024 * 1024
+# Total budget is derived from the shipped entrypoint count, not from the old
+# four-entrypoint era. The canonical payload now ships ten independent static
+# entrypoints (runtime, agent, cli, apply, auto-evaluate, root-policy, observer,
+# manage, rillml, install), each a separate binary on purpose: the trust
+# boundary of the installer helper and the privilege boundary of root-policy/
+# apply must not collapse into one multi-call binary.
+#
+# Measured ReleaseSafe x86_64-linux-musl (worst arch, largest binaries):
+#   10 entries, max single 7,193,808 B (runtime), total 53,842,416 B (~51.4 MiB)
+# ARM builds are ~47.4 MB total (smaller). 60 MiB keeps a real ceiling (still
+# below 10 x per-binary cap) while leaving ~17% headroom so a genuine debug or
+# accidental-bloat regression still fails the gate.
+TOTAL_LIMIT = 60 * 1024 * 1024
 
 
 def main() -> int:
@@ -25,7 +37,10 @@ def main() -> int:
         return 1
     total = 0
     bad = []
-    for path in sorted(dist.rglob('rill-xray-agent-*')):
+    # The canonical CLI binary has no suffix, so glob both shapes; missing it
+    # would silently exempt the largest user-facing entrypoint.
+    candidates = sorted(set(dist.rglob('rill-xray-agent-*')) | set(dist.rglob('rill-xray-agent')))
+    for path in candidates:
         if not path.is_file():
             continue
         # The audit benchmark driver is a local benchmarking tool, never part of

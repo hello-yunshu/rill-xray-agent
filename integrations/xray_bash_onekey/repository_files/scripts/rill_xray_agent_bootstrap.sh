@@ -39,7 +39,24 @@ elif [[ -z "${RILL_XRAY_AGENT_INSTALL_HELPER:-}" ]]; then
     echo 'RILL_XRAY_AGENT_HELPER_SHA256 必须由外部可信 pin 提供' >&2
     exit 64
 fi
+# The helper must be a real regular file owned by the invoking root (or by the
+# unprivileged caller), never a symlink: a symlink could be repointed between
+# the digest check and exec.
+[[ -f "$HELPER" && ! -L "$HELPER" ]] || { echo 'native bootstrap helper 必须是普通文件（拒绝符号链接）' >&2; exit 65; }
+helper_owner=$(stat -c %u "$HELPER" 2>/dev/null || stat -f %u "$HELPER" 2>/dev/null || echo '')
+if [[ "$(id -u)" == "0" && "$helper_owner" != "0" ]]; then
+    echo 'native bootstrap helper 必须由 root 拥有' >&2
+    exit 65
+fi
 [[ -x "$HELPER" ]] || { echo 'native bootstrap helper 不可执行' >&2; exit 65; }
+# Re-check the digest of the exact path we are about to execute (the checks
+# above already established an external trusted pin for its bytes).
+if [[ -n "${RILL_XRAY_AGENT_HELPER_SHA256:-}" ]]; then
+    [[ "$(sha256sum "$HELPER" | awk '{print $1}')" == "$RILL_XRAY_AGENT_HELPER_SHA256" ]] || {
+        echo 'native bootstrap helper SHA-256 在执行前复核失败' >&2
+        exit 65
+    }
+fi
 
 mkdir "$TMP/tree"
 "$HELPER" bundle --file "$BUNDLE" --sha256 "$EXPECTED_SHA256" --extract "$TMP/tree"

@@ -18,6 +18,12 @@ pub const Ed25519 = std.crypto.sign.Ed25519;
 pub const STABLE_INDEX_URL = "https://github.com/hello-yunshu/rill-ml/releases/download/v1.5.3/stable-index.json";
 pub const DEFAULT_PUBLISHER_KEY_ID = "rillml-examples-2026-001";
 pub const DEFAULT_PUBLIC_KEY_HEX = "29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e";
+// Rotation overlap (mirrors latest main's Python consumer): the old key stays
+// trusted for historical immutable indexes such as the pinned v1.5.3 release,
+// while new indexes are published under the 002 key. Every publisherKeyId is
+// bound to exactly one public key; an id outside this table is never trusted.
+pub const ROTATED_PUBLISHER_KEY_ID = "rillml-examples-2026-002";
+pub const ROTATED_PUBLIC_KEY_HEX = "20ca447b4659b7f7fd8ae1eb3f74f4f6320c51b6c192857d6c54d921186eaf31";
 pub const EXPECTED_RELEASE_VERSION = "1.5.3";
 pub const SUPPORTED_API_VERSION: i64 = 2;
 
@@ -31,6 +37,28 @@ pub const PROBE_TIMEOUT_MS: u64 = 30_000;
 pub const DOWNLOAD_ATTEMPTS: u32 = 4;
 pub const MAX_REDIRECTS: usize = 5;
 pub const RUNTIME_NAME = "rill-runtime";
+
+/// One publisher identity bound to exactly one Ed25519 public key. The table
+/// is the whole production trust root: index publishers outside it are
+/// rejected before any signature is even considered.
+pub const PublisherKey = struct {
+    id: []const u8,
+    public_key_hex: []const u8,
+};
+
+pub const DEFAULT_PUBLISHER_KEYS = [_]PublisherKey{
+    .{ .id = DEFAULT_PUBLISHER_KEY_ID, .public_key_hex = DEFAULT_PUBLIC_KEY_HEX },
+    .{ .id = ROTATED_PUBLISHER_KEY_ID, .public_key_hex = ROTATED_PUBLIC_KEY_HEX },
+};
+
+/// Resolve a signed `publisherKeyId` to its pinned public key. Unknown ids
+/// return null so callers fail closed instead of enumerating keys.
+pub fn trustedPublisherKey(key_id: []const u8) ?[]const u8 {
+    for (DEFAULT_PUBLISHER_KEYS) |entry| {
+        if (std.mem.eql(u8, entry.id, key_id)) return entry.public_key_hex;
+    }
+    return null;
+}
 
 pub const Error = error{
     RootRequired,
@@ -249,6 +277,9 @@ const TestHooks = struct {
     allow_nonroot: bool = false,
     allow_localhost: bool = false,
     allow_artifact_localhost: bool = false,
+    /// True only when a fixture explicitly supplies id+key. Production builds
+    /// never set it, so the trust root always resolves from the pinned table.
+    trust_override: bool = false,
     trusted_key_id: []const u8 = DEFAULT_PUBLISHER_KEY_ID,
     public_key_hex: []const u8 = DEFAULT_PUBLIC_KEY_HEX,
     expected_release: []const u8 = EXPECTED_RELEASE_VERSION,
@@ -270,8 +301,14 @@ fn testHooks() TestHooks {
     if (util.getenv("RILLML_TEST_ALLOW_NONROOT")) |v| h.allow_nonroot = std.mem.eql(u8, v, "1");
     if (util.getenv("RILLML_TEST_ALLOW_LOCALHOST")) |v| h.allow_localhost = std.mem.eql(u8, v, "1");
     if (util.getenv("RILLML_TEST_ALLOW_ARTIFACT_LOCALHOST")) |v| h.allow_artifact_localhost = std.mem.eql(u8, v, "1");
-    if (util.getenv("RILLML_TEST_KEY_ID")) |v| h.trusted_key_id = v;
-    if (util.getenv("RILLML_TEST_PUBLIC_KEY")) |v| h.public_key_hex = v;
+    if (util.getenv("RILLML_TEST_KEY_ID")) |v| {
+        h.trusted_key_id = v;
+        h.trust_override = true;
+    }
+    if (util.getenv("RILLML_TEST_PUBLIC_KEY")) |v| {
+        h.public_key_hex = v;
+        h.trust_override = true;
+    }
     if (util.getenv("RILLML_TEST_EXPECTED_RELEASE")) |v| h.expected_release = v;
     if (util.getenv("RILLML_TEST_INDEX_URL")) |v| h.index_url = v;
     h.platform = util.getenv("RILLML_TEST_PLATFORM");
@@ -373,6 +410,10 @@ pub const VerifiedIndex = struct {
     payload: Value,
     canonical_payload: []u8,
     index_sha256: [64]u8,
+    /// Trust actually used to validate this index. Runtime handshake probing
+    /// must reuse exactly this identity instead of a hard-coded default.
+    publisher_key_id: []const u8,
+    publisher_public_key: []const u8,
 };
 
 pub fn verifyIndexBytes(alloc: Allocator, bytes: []const u8, channel: []const u8) !VerifiedIndex {
@@ -384,8 +425,22 @@ pub fn verifyIndexBytes(alloc: Allocator, bytes: []const u8, channel: []const u8
     const signature_hex = util.getStr(envelope.value, "signature") orelse return error.ValidationFailed;
     if (!util.isObj(payload)) return error.ValidationFailed;
 
+    // Resolve the trust anchor from the signed publisher id first. This is a
+    // fixed allow-list: no key enumeration, no key supplied by the index, and
+    // no downgrade to comparing SHA-256 as if it were a signature.
     const hooks = testHooks();
-    const key = try decodeHex(32, hooks.public_key_hex);
+    const publisher = util.getStr(payload, "publisherKeyId") orelse return error.ValidationFailed;
+    var key_id: []const u8 = undefined;
+    var key_hex: []const u8 = undefined;
+    if (hooks.trust_override) {
+        if (!std.mem.eql(u8, publisher, hooks.trusted_key_id)) return error.ValidationFailed;
+        key_id = hooks.trusted_key_id;
+        key_hex = hooks.public_key_hex;
+    } else {
+        key_hex = trustedPublisherKey(publisher) orelse return error.ValidationFailed;
+        key_id = publisher;
+    }
+    const key = try decodeHex(32, key_hex);
     const sig_bytes = try decodeHex(64, signature_hex);
     const sig = Ed25519.Signature.fromBytes(sig_bytes);
     const public_key = Ed25519.PublicKey.fromBytes(key) catch return error.ValidationFailed;
@@ -395,8 +450,6 @@ pub fn verifyIndexBytes(alloc: Allocator, bytes: []const u8, channel: []const u8
 
     const schema = util.getInt(payload, "schemaVersion") orelse return error.ValidationFailed;
     if (schema != 3) return error.ValidationFailed;
-    const publisher = util.getStr(payload, "publisherKeyId") orelse return error.ValidationFailed;
-    if (!std.mem.eql(u8, publisher, hooks.trusted_key_id)) return error.ValidationFailed;
     const actual_channel = util.getStr(payload, "channel") orelse return error.ValidationFailed;
     if (channel.len != 0 and !std.mem.eql(u8, actual_channel, channel)) return error.ValidationFailed;
     const artifacts = util.get(payload, "artifacts") orelse return error.ValidationFailed;
@@ -407,6 +460,8 @@ pub fn verifyIndexBytes(alloc: Allocator, bytes: []const u8, channel: []const u8
         .payload = payload,
         .canonical_payload = canonical,
         .index_sha256 = util.sha256Hex(canonical),
+        .publisher_key_id = key_id,
+        .publisher_public_key = key_hex,
     };
 }
 
@@ -1310,6 +1365,10 @@ const ProbeOptions = struct {
     expected_handler_version: ?[]const u8 = null,
     model_path: ?[]const u8 = null,
     handler_path: ?[]const u8 = null,
+    /// Trust identity that validated the release index; passed through to the
+    /// runtime handshake so a rotated key is not silently replaced by 001.
+    trust_key_id: []const u8 = DEFAULT_PUBLISHER_KEY_ID,
+    trust_public_key: []const u8 = DEFAULT_PUBLIC_KEY_HEX,
 };
 
 fn expectStringField(obj: Value, key: []const u8, expected: ?[]const u8) bool {
@@ -1329,11 +1388,11 @@ pub fn probeRuntime(alloc: Allocator, runtime_path: []const u8, expected: ProbeO
         try argv.append("--pack");
         try argv.append(expected.model_path.?);
         try argv.append("--model-trust-key");
-        try argv.append(try std.fmt.allocPrint(alloc, "{s}={s}", .{ hooks.trusted_key_id, hooks.public_key_hex }));
+        try argv.append(try std.fmt.allocPrint(alloc, "{s}={s}", .{ expected.trust_key_id, expected.trust_public_key }));
         try argv.append("--handler");
         try argv.append(expected.handler_path.?);
         try argv.append("--handler-trust-key");
-        try argv.append(try std.fmt.allocPrint(alloc, "{s}={s}", .{ hooks.trusted_key_id, hooks.public_key_hex }));
+        try argv.append(try std.fmt.allocPrint(alloc, "{s}={s}", .{ expected.trust_key_id, expected.trust_public_key }));
     } else try argv.append("--help");
 
     if (!handshake) {
@@ -1647,6 +1706,8 @@ fn installResolved(alloc: Allocator, paths: Paths, platform: Platform, probe_kin
         .expected_handler_version = handler_version,
         .model_path = model_path,
         .handler_path = handler_path,
+        .trust_key_id = resolved.index.publisher_key_id,
+        .trust_public_key = resolved.index.publisher_public_key,
     });
     try activate(alloc, paths, resolved.artifact, staged, probe, resolved, platform, previous_good);
     const status = try statusLocked(alloc, paths, platform, false, false);
@@ -1807,4 +1868,57 @@ fn dispatchCliWithScratch(alloc: Allocator, rillml_root: []const u8, args: []con
     }
     if (std.mem.eql(u8, command, "rollback")) return rollbackLocked(alloc, paths, platform.?);
     return error.BadUsage;
+}
+
+// ------------------------------------------------------------------- tests
+
+const testing = std.testing;
+
+test "production trust table binds both rotation keys" {
+    try testing.expectEqualStrings(
+        "29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e",
+        trustedPublisherKey(DEFAULT_PUBLISHER_KEY_ID).?,
+    );
+    try testing.expectEqualStrings(
+        "20ca447b4659b7f7fd8ae1eb3f74f4f6320c51b6c192857d6c54d921186eaf31",
+        trustedPublisherKey(ROTATED_PUBLISHER_KEY_ID).?,
+    );
+    try testing.expect(trustedPublisherKey("rillml-examples-2025-000") == null);
+}
+
+test "production build exposes no fixture trust override" {
+    // zig build test compiles without -Drillml-test-hooks, which is exactly
+    // the production trust path: nothing ambient can move the anchor.
+    try testing.expect(!testHooks().trust_override);
+}
+
+test "unknown publisher id fails closed before any signature work" {
+    const raw =
+        "{\"payload\":{\"schemaVersion\":3,\"publisherKeyId\":\"rillml-examples-2025-000\"," ++
+        "\"channel\":\"stable\",\"artifacts\":[{\"kind\":\"runtime\",\"id\":\"rill-runtime\"," ++
+        "\"version\":\"1.5.3\",\"url\":\"https://example.invalid/rill-runtime\"," ++
+        "\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"," ++
+        "\"size\":1,\"targetOs\":\"linux\",\"targetArch\":\"x86_64\",\"targetLibc\":\"gnu\"," ++
+        "\"runtimeApiVersion\":2}]},\"signature\":\"" ++
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}";
+    try testing.expectError(error.ValidationFailed, verifyIndexBytes(testing.allocator, raw, "stable"));
+}
+
+test "rotated publisher id requires the rotated key, not the old one" {
+    // A envelope that claims the rotated id while carrying the old key's
+    // signature shape must not pass: the id resolves to exactly one key.
+    const raw =
+        "{\"payload\":{\"schemaVersion\":3,\"publisherKeyId\":\"rillml-examples-2026-002\"," ++
+        "\"channel\":\"stable\",\"artifacts\":[{\"kind\":\"runtime\",\"id\":\"rill-runtime\"," ++
+        "\"version\":\"1.5.3\",\"url\":\"https://example.invalid/rill-runtime\"," ++
+        "\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"," ++
+        "\"size\":1,\"targetOs\":\"linux\",\"targetArch\":\"x86_64\",\"targetLibc\":\"gnu\"," ++
+        "\"runtimeApiVersion\":2}]},\"signature\":\"" ++
+        "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}";
+    try testing.expectError(error.ValidationFailed, verifyIndexBytes(testing.allocator, raw, "stable"));
+    try testing.expectEqualStrings(
+        ROTATED_PUBLIC_KEY_HEX,
+        trustedPublisherKey(ROTATED_PUBLISHER_KEY_ID).?,
+    );
+    try testing.expect(!std.mem.eql(u8, ROTATED_PUBLIC_KEY_HEX, DEFAULT_PUBLIC_KEY_HEX));
 }

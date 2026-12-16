@@ -111,9 +111,19 @@ class Equivalence(unittest.TestCase):
     def test_read_only_surface(self):
         with RuntimePair() as pair:
             for method in ('health', 'metrics', 'config', 'inspect', 'snapshot',
-                           'timeline', 'routeStatus', 'autoStatus', 'rillmlStatus',
+                           'timeline', 'routeStatus', 'autoStatus',
                            'routeHistory'):
                 self.assertPair(pair, method)
+            # `fallback` is the one intentional contract change: production no
+            # longer ships a Python payload, so the native surface reports
+            # null while the Python oracle still reports its own launcher.
+            # Assert both exact values and full equivalence of every other
+            # field instead of skipping the method or ignoring the diff.
+            py, zig = pair.call('rillmlStatus')
+            py_norm, zig_norm = normalized(py), normalized(zig)
+            self.assertEqual(py_norm['result'].pop('fallback'), 'portable-python')
+            self.assertIsNone(zig_norm['result'].pop('fallback'))
+            self.assertEqual(py_norm, zig_norm, 'rillmlStatus diverged beyond fallback')
             py, _ = self.assertPair(pair, 'mode', {'mode': 'bogus'})
             self.assertFalse(py['ok'])
             self.assertEqual(py['error']['code'], 'contractViolation')
@@ -251,20 +261,22 @@ class Equivalence(unittest.TestCase):
             for d in ('pyspool', 'zgspool'):
                 (base / d).mkdir(parents=True)
             py = run_py_clocked(PY_CLI['apply'], pargs)
-            # The native executor is an experimental artifact: it must refuse to
-            # run as the production apply service (RX-11), and only behaves like
-            # the Python executor behind an explicit opt-in.
-            guarded = run_zig(ZIG_CLI['apply'], zargs)
-            self.assertEqual(guarded.returncode, 78)
-            self.assertEqual(json.loads(guarded.stdout)['status'],
-                             'not-a-production-executor')
-            self.assertEqual(sorted(p.name for p in (base / 'zgspool').iterdir()), [])
-            zig = run_zig(ZIG_CLI['apply'], zargs,
-                          extra_env={'RILL_NATIVE_APPLY_EXPERIMENTAL': '1'})
+            # The native executor is the production apply service now: an empty
+            # spool is a normal "nothing to do" outcome with a structured,
+            # non-mutating result -- not the retired experimental exit code 78.
+            zig = run_zig(ZIG_CLI['apply'], zargs)
+            self.assertEqual(zig.returncode, 0, zig.stderr)
             self.assertEqual(py.returncode, zig.returncode)
             self.assertEqual(json.loads(py.stdout), json.loads(zig.stdout))
-            self.assertEqual(json.loads(zig.stdout)['blockedBy'],
-                             ['no_pending_request'])
+            result = json.loads(zig.stdout)
+            self.assertEqual(result['status'], 'blocked')
+            self.assertEqual(result['blockedBy'], ['no_pending_request'])
+            self.assertEqual(sorted(result), ['blockedBy', 'committedAtEpochSeconds',
+                                              'schemaVersion', 'status'])
+            # Zero state, zero transaction and zero spool mutation.
+            self.assertEqual(sorted(p.name for p in (base / 'zgspool').iterdir()), [])
+            self.assertFalse((base / 'zgtxn').exists() and any((base / 'zgtxn').iterdir()))
+            self.assertFalse((base / 'zgstate').exists() and any((base / 'zgstate').iterdir()))
         finally:
             shutil.rmtree(base, ignore_errors=True)
 
