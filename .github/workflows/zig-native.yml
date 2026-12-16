@@ -333,7 +333,8 @@ jobs:
               test -x /tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime
               # Parse JSON and the ELF header instead of matching layout: a
               # compact dump must not be able to fail (or fake) this gate.
-              python3 -c "import hashlib,json,struct; p='/tmp/root/opt/rill-xray-agent/bin/rill-xray-agent'; h=open(p,'rb').read(20); assert h[:4]==b'\x7fELF' and h[5]==1, h; want={'x86_64-linux-musl':62,'aarch64-linux-musl':183,'arm-linux-musleabihf':40}['$TARGET']; assert struct.unpack('<H',h[18:20])[0]==want, h; d=json.load(open('/tmp/root/etc/rill-xray-agent/implementation.json')); assert d['implementation']=='zig'; assert d['target']=='$TARGET'; assert d['buildCommit']=='$EXPECT_COMMIT'; assert len(d['sourceSha256'])==64; rec=d['files']['rill-xray-agent-runtime']; raw=open('/tmp/root/opt/rill-xray-agent/bin/native/rill-xray-agent-runtime','rb').read(); assert len(raw)==rec['bytes'] and hashlib.sha256(raw).hexdigest()==rec['sha256'], rec"
+              python3 /repo/qualification/verify-native-identity.py \
+                --root /tmp/root --target "$TARGET" --commit "$EXPECT_COMMIT"
               # The implementation drop-in must keep the production limits.
               for arg in "--max-completed 4096" "--ledger-max-entries 65536" "--ledger-max-bytes 67108864" "--replay-protection-seconds 21600"; do
                 grep -qF -e "$arg" /tmp/root/etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf
