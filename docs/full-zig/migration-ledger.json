@@ -223,15 +223,38 @@
       "pythonInBundle": false
     },
     "verification": [
-      "zig build test: 60 total, 58 pass / 2 skip.",
-      "tests/zig_equivalence: 11 passed (empty spool + rillmlStatus contract included).",
-      "tests/test_rillml_native_consumer.py: 19 passed / 6 subtests with the isolated hook build, including unknown-publisher and rotated-id negatives.",
-      "scripts/verify_rillml_remote.py --expect-libc gnu: real v1.5.3 signed index verified with publisherKeyId rillml-examples-2026-001 and 19,609,744 B prebuilt consumed.",
-      "Root lifecycle on the frozen x86_64 payload: real signed install with handshake probe (runtime 1.5.3, capabilities present), status verified, rollback fails closed with rillmlNoRollback when absent.",
-      "Frozen bundle install through the real bootstrap with pinned helper SHA: helper bundle verification, payload verification, static install verify, then staged tree = 10 native ELFs, 0 .py files, no python payload directory.",
-      "Staged native runtime + CLI over the real socket: health=ready, canObserve/canRecommend true, canApply false, empty rootTransactions.",
-      "Clean export: 53 isolated Python modules, schemas, xray integration, no-build gate, project memory, package tree and package sums all pass; canonical manifest --check and public-history hygiene pass in a full clone of every ref.",
-      "Not verified here (no Docker/QEMU in this sandbox): systemd PID1 Debian/Ubuntu acceptance, ARM QEMU execution, and the one-time 60-minute load on the frozen runtime; these run in CI on the pushed head."
+      "zig build test: 60 total, 58 pass / 2 skip (includes the 001/002 trust-table binding tests).",
+      "tests/zig_equivalence: 11 passed, including the structured empty-spool result and the intentional rillmlStatus fallback:null contract.",
+      "tests/test_rillml_native_consumer.py: 19 passed / 6 subtests on the isolated hook build, including unknown-publisher fail-closed and rotated-id mismatches.",
+      "tests/test_apply_native_blackbox.py: 7 passed on the production executor -- manual commit (managed rule rewritten, operator rule preserved, generation 0->1, state/result/receipt/commit-bundle), release gate closed, corrupt generation, unfinished transaction, restart-failure rollback, rollback-restart-failure RollbackUnverified, symlinked spool rejection; all negative cases assert zero byte changes.",
+      "Real Xray 26.11.9 accepts the managed config produced by the native commit (xray run -test -config), while service restart is fixture-driven.",
+      "scripts/verify_rillml_remote.py --expect-libc gnu: real v1.5.3 signed index verified under publisherKeyId rillml-examples-2026-001, 19,609,744 B prebuilt consumed.",
+      "Root lifecycle on the frozen x86_64 payload: real signed install with handshake probe (runtime 1.5.3), verified status, rollback fails closed when no previous version exists.",
+      "Frozen bundle install through the real bootstrap with pinned helper SHA: staged tree = 10 native ELFs, 0 .py files, no python payload directory (qualification/verify-native-identity.py).",
+      "Staged native runtime + CLI on the real socket: health=ready, canObserve/canRecommend true, canApply false.",
+      "Clean clone: 53 isolated Python modules, schemas, xray integration, no-build gate, project memory, package tree, package sums (408), canonical manifest --check (86 files, bundle a33d7988fb93) and public-history hygiene all pass.",
+      "60-minute mixed load on the frozen x86_64 runtime (docs/full-zig/evidence/convergence-soak-60m.json): completed=true, 159,276 requests over 3,600.1 s, 0 failures, daemon alive, RSS 5,416 -> 9,272 KB (HWM 27,424 KB, steady slope 0.09 KB/req), 17 threads and 6 fds stable, p50 32.6 ms / p95 128.9 ms / p99 192.0 ms.",
+      "CI on 145ffab: Zig Native run 49799631099 11/11 success (frozen bundle install on Debian 12 PID1, build+test on Debian 12 and Ubuntu 24.04, no-Python PID1 on both, PID1 install/smoke on both, qemu install+ipc on aarch64 and armv7), Source Gates run 49799631124 3/3 success (source gate + RillML remote gnu/musl), PID1 Systemd run 49799631090 success."
+    ],
+    "openItems": [
+      "Real-host Xray service restart: the transaction matrix uses the isolated xray fixture for restart and a real Xray binary only for config acceptance; no CI image carries an Xray release under systemd.",
+      "Downstream Xray_bash_onekey main 9560f39 cannot consume this payload as-is: the pin has no nativeHelpers map, rxa_release_bundle_install() extracts with tar before bootstrap runs, and install.sh still calls the removed Python observer.",
+      "ARM real hardware and ARM systemd PID1 remain unverified (QEMU user-mode and QEMU install+IPC are green)."
+    ]
+  },
+  "finalDecision": {
+    "status": "AGENT_NATIVE_READY / DOWNSTREAM_INTEGRATION_BLOCKED",
+    "rationale": [
+      "Every native, security and deployment gate in this repository is green on the frozen candidate, including the real three-architecture payload, no-Python install paths and the 60-minute load.",
+      "FULL_ZIG_READY_TO_MERGE additionally requires a validated downstream host contract and a real-host Xray restart; neither can be produced from this repository alone."
+    ],
+    "doNotDo": [
+      "Merge to main, tag, release, publish assets or trigger the downstream sync before the downstream owner applies the helper-pin, verify-before-extract and observer call-site changes.",
+      "Re-run the retired 12-hour soak or quote the historical 9e4cc266 numbers as this candidate."
+    ],
+    "evidence": [
+      "docs/full-zig/evidence/convergence-soak-60m.json",
+      "docs/full-zig/evidence/convergence-ci-145ffab.txt"
     ]
   }
 }

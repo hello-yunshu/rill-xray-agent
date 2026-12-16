@@ -26,6 +26,9 @@ from rill_xray_agent.root_policy import RootExecutionPolicy
 from rill_xray_agent.route_executor import request_digest
 
 NATIVE = os.environ.get("RXA_APPLY_NATIVE")
+# Optional: point at a real Xray build to prove the committed config is valid
+# for the actual server as well as for the isolated fixture.
+REAL_XRAY = os.environ.get("RXA_REAL_XRAY")
 MANAGED_ID = "route-managed-0001"
 
 
@@ -209,6 +212,13 @@ class ApplyCase(unittest.TestCase):
         self.assertEqual(len(workdirs), 1)
         for name in ("state.json", "result.json", "receipt.json", "commit-bundle.json"):
             self.assertTrue((workdirs[0] / name).is_file(), name)
+        if REAL_XRAY:
+            real = subprocess.run(
+                [REAL_XRAY, "run", "-test", "-config", str(self.managed)],
+                text=True, capture_output=True, timeout=120,
+            )
+            self.assertEqual(real.returncode, 0,
+                             f"real Xray rejected the committed config: {real.stdout}{real.stderr}")
 
     def test_02_release_gate_closed_writes_nothing(self):
         self.write_caps(False)

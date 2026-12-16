@@ -104,12 +104,20 @@ Debian 12 构建/单测/等价性、三架构交叉编译与 QEMU 实机、syste
 
 - 生产载荷已全部为静态 musl ELF（三架构 × 10 入口），安装/运行/升级/卸载
   均不需要 Python 或 Zig；`python/` 仅作参考与等价性 oracle，禁止随包发布。
-- 60 分钟负载必须在**最终冻结 x86_64 Runtime** 上重跑一次；当前仓库保留的
-  `docs/bench/rx-final-2026-12-15/` 是历史二进制
-  `9e4cc266…` 的证据，不得冒充新候选。
+- 60 分钟负载已在冻结 x86_64 Runtime（`36fc3dee…`）上重跑一次：
+  159,276 请求 / 3,600.1 s、0 失败、RSS 5,416→9,272 KB（稳态斜率
+  0.09 KB/req）、线程 17 与 fd 6 稳定（`docs/full-zig/evidence/
+  convergence-soak-60m.json`）。历史 `9e4cc266…` 的数据只标注为历史证据。
 - 跨架构：CI 在 arm64v8/arm32v7 Debian 12 容器内通过真实 bootstrap 安装并
-  执行业务 IPC；本沙箱无 qemu-user-static，本地只做到交叉编译 + manifest/
-  SHA256 固定，未执行。ARM 真机与 ARM systemd PID1 仍未验证。
-- PID1 门禁在 CI 覆盖 Debian 12 与 Ubuntu 24.04；本地沙箱无 Docker/QEMU，
-  只能以 DESTDIR 暂存安装 + 原生 CLI/Runtime IPC 冒烟验证。
+  执行原生 IPC（`qemu install+ipc` 双架构通过）；ARM 真机与 ARM systemd
+  PID1 仍未验证。
+- systemd PID1：CI 在 Debian 12 与 Ubuntu 24.04 通过安装、无 Python、
+  启动/停止冒烟与冻结 Bundle 安装；本沙箱无 Docker/QEMU，本地以 DESTDIR
+  暂存安装 + 原生 CLI/Runtime IPC 验证。
+- 真实 Xray 服务重启：Native Apply 事务矩阵用隔离 fixture 驱动 restart，
+  真实 Xray 26.11.9 只用于验证产物配置（`xray run -test`）；目标机上
+  systemd 管理真实 Xray 的重启尚未纳入门禁。
+- 下游 `Xray_bash_onekey`（main 9560f39）仍调用已移除的 Python observer，
+  pin 无 `nativeHelpers`，且先解包后校验；兼容改法与发布顺序见
+  `docs/full-zig/downstream-handoff.md`。
 
