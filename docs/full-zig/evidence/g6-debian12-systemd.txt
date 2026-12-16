@@ -1,0 +1,476 @@
+=== RXA systemd acceptance start 2026-12-16T10:41:17Z ===
+pid1=systemd systemd=systemd 252 (252.39-1~deb12u2)
+systemd-state=starting
+PASS: systemd PID1 present (reported starting while this oneshot runs)
+PASS: guest has no python3 and no zig
+PASS: host tree, fake xray unit and accept release override installed
+bundle sha256=58dad251eb84eed13788ce10219d9972bb9057bf3105a3f3f366b49c8884a338
+step: bootstrap install
+native payload ok: x86_64-linux-musl (9 个入口)
+Rill Xray AI 运维助手静态安装校验通过
+Created symlink /etc/systemd/system/multi-user.target.wants/rill-xray-agent-runtime.service → /etc/systemd/system/rill-xray-agent-runtime.service.
+Created symlink /etc/systemd/system/multi-user.target.wants/rill-xray-agent-apply.path → /etc/systemd/system/rill-xray-agent-apply.path.
+Created symlink /etc/systemd/system/multi-user.target.wants/rill-xray-agent-auto-evaluate.path → /etc/systemd/system/rill-xray-agent-auto-evaluate.path.
+RillML 预编译运行时暂不可用；核心 Agent 继续原生运行（无 Python 回退）
+Rill Xray AI 运维助手安装完成；AI 观察模式已启用；路由辅助保持关闭
+PASS: bootstrap install completed without python
+PASS: implementation.json says zig
+PASS: installed tree contains no Python payload
+step: wait runtime
+PASS: rill-xray-agent-runtime.service active under systemd
+agent-unit=active
+PASS: rill-xray-agent-agent.service active
+{
+  "canApply": false,
+  "canObserve": true,
+  "canRecommend": true,
+  "reasons": [],
+  "rootTransactions": {
+    "incomplete": 0,
+    "states": {},
+    "total": 0,
+    "unsafe": 0
+  },
+  "status": "ready"
+}
+PASS: cli status rc=0
+{
+  "canApply": false,
+  "canObserve": true,
+  "canRecommend": true,
+  "reasons": [],
+  "rootTransactions": {
+    "incomplete": 0,
+    "states": {},
+    "total": 0,
+    "unsafe": 0
+  },
+  "status": "ready"
+}
+PASS: cli health rc=0
+{
+  "boundedAutoAllowed": false,
+  "mode": "observe-only",
+  "routeAssistEnabled": false,
+  "routeStage": "observe",
+  "routeStatus": {
+    "blockedBy": [
+      "mode_observe_only"
+    ],
+    "boundedAuto": {
+      "released": false,
+      "supported": true
+    },
+    "canAutoApply": false,
+    "canManualApply": false,
+    "canManualApprove": false,
+    "canPlan": true,
+    "configuredStage": "observe",
+    "effectiveStage": "observe",
+    "mode": "observe-only",
+    "released": false,
+    "routeAssist": {
+      "released": false,
+      "supported": true
+    },
+    "shadowEnabled": true,
+    "shadowWouldApply": false,
+    "supported": true
+  }
+}
+PASS: cli config rc=0
+{
+  "boundedAutoAllowed": false,
+  "closed": {},
+  "closedCount": 0,
+  "completed": {},
+  "completedCount": 0,
+  "health": {
+    "canApply": false,
+    "canObserve": true,
+    "canRecommend": true,
+    "reasons": [],
+    "rootTransactions": {
+      "incomplete": 0,
+      "states": {},
+      "total": 0,
+      "unsafe": 0
+    },
+    "status": "ready"
+  },
+  "mode": "observe-only",
+  "pending": {},
+  "pendingCount": 0,
+  "restartCount": 0,
+  "routeAssistEnabled": false,
+  "routeStage": "observe",
+  "routeStatus": {
+    "blockedBy": [
+      "mode_observe_only"
+    ],
+    "boundedAuto": {
+      "released": false,
+      "supported": true
+    },
+    "canAutoApply": false,
+    "canManualApply": false,
+    "canManualApprove": false,
+    "canPlan": true,
+    "configuredStage": "observe",
+    "effectiveStage": "observe",
+    "mode": "observe-only",
+    "released": false,
+    "routeAssist": {
+      "released": false,
+      "supported": true
+    },
+    "shadowEnabled": true,
+    "shadowWouldApply": false,
+    "supported": true
+  },
+  "schemaVersion": 4
+}
+PASS: cli snapshot rc=0
+{
+  "blockedBy": [
+    "mode_observe_only"
+  ],
+  "boundedAuto": {
+    "released": false,
+    "supported": true
+  },
+  "canAutoApply": false,
+  "canManualApply": false,
+  "canManualApprove": false,
+  "canPlan": true,
+  "configuredStage": "observe",
+  "effectiveStage": "observe",
+  "mode": "observe-only",
+  "released": false,
+  "routeAssist": {
+    "released": false,
+    "supported": true
+  },
+  "shadowEnabled": true,
+  "shadowWouldApply": false,
+  "supported": true
+}
+PASS: cli route-status rc=0
+{
+  "autoConfirmed": false,
+  "autoMutationsLastHour": 0,
+  "autoReachable": false,
+  "boundedAuto": {
+    "released": false,
+    "supported": true
+  },
+  "configuredStage": "observe",
+  "consecutiveRollbackFuseLimit": 2,
+  "consecutiveRollbacks": 0,
+  "effectiveStage": "observe",
+  "fuseAcknowledged": false,
+  "fuseOpen": false,
+  "globalCooldownRemainingSeconds": 0,
+  "maxAutoMutationsPerHour": 3,
+  "policyCorruptReason": null,
+  "policyIntegrity": "valid",
+  "shadowBlockedBy": [
+    "mode_observe_only"
+  ],
+  "wouldAutoApply": false
+}
+PASS: cli auto-status rc=0
+{
+  "fallback": "portable-python",
+  "nativeRuntime": {
+    "runtimeApiVersion": 2,
+    "source": "rill-ml-stable-index",
+    "status": "unavailable",
+    "targetArch": "x86_64",
+    "targetLibc": "gnu",
+    "targetOs": "linux",
+    "unavailableReason": null,
+    "verified": false,
+    "version": null
+  },
+  "schemaVersion": 1
+}
+PASS: cli rillml-status rc=0
+{
+  "canApply": false,
+  "confidenceBand": "high",
+  "diagnosisCode": "HEALTHY",
+  "diagnosisId": "ada035783e708924fa5c98806de4b88722561f3349b6f26631222ce5473826f9",
+  "engineGeneration": 2,
+  "evidence": {
+    "correlationWindowSeconds": 600,
+    "newestEventSequence": 1,
+    "observationCapturedAtEpochSeconds": 1797417708,
+    "observationStatus": "fresh",
+    "timelineStatus": "available"
+  },
+  "evidenceDigest": "6ff6225840f9790803afd2ce71dfe411fbb91404e72bfb01d276dbdcd11d4d24",
+  "facts": [
+    "Validations pass and services are active."
+  ],
+  "inferences": [
+    "No relevant recent failure is indicated."
+  ],
+  "limitations": [],
+  "recommendations": [],
+  "schemaVersion": 1,
+  "severity": "info",
+  "status": "healthy",
+  "summary": "All observed services are healthy."
+}
+PASS: cli diagnose rc=0
+PASS: runtime health is ready after a fresh native install
+{
+  "auditEventHash": "be03777a1d6413e68d2f78655e686f2d34f6f445c1adda5a7819a400d64e96e3",
+  "operationId": "eca3103f8f418a2b448b1adc5f96e25a",
+  "result": {
+    "mode": "normal",
+    "routeStage": "observe"
+  }
+}
+{
+  "auditEventHash": "c7ad586381f1da9af9945965d78a3728276ffe2a0b0d6d4a0344376ec20acab3",
+  "effective": "observe",
+  "operationId": "e657787baee0f162ac13295264561761",
+  "result": {
+    "routeStage": "assist"
+  }
+}
+{
+  "boundedAutoAllowed": false,
+  "mode": "normal",
+  "routeAssistEnabled": false,
+  "routeStage": "assist",
+  "routeStatus": {
+    "blockedBy": [
+      "mode_observe_only"
+    ],
+    "boundedAuto": {
+      "released": false,
+      "supported": true
+    },
+    "canAutoApply": false,
+    "canManualApply": false,
+    "canManualApprove": false,
+    "canPlan": true,
+    "configuredStage": "observe",
+    "effectiveStage": "observe",
+    "mode": "observe-only",
+    "released": false,
+    "routeAssist": {
+      "released": false,
+      "supported": true
+    },
+    "shadowEnabled": true,
+    "shadowWouldApply": false,
+    "supported": true
+  }
+}
+PASS: runtime config transitioned to normal/assist
+{
+  "auditError": null,
+  "auditEventHash": "1227c88783a5668759904c933a9ce81b03e19ce86bfe27b9243968651ab5557a",
+  "changed": true,
+  "command": "mode",
+  "ok": true,
+  "policy": {
+    "autoConfirmed": false,
+    "autoConfirmedAtEpochSeconds": null,
+    "autoMutationsLastHour": 0,
+    "consecutiveRollbackFuseLimit": 2,
+    "consecutiveRollbacks": 0,
+    "corruptReason": null,
+    "executionEpoch": 1,
+    "fuseAcknowledged": false,
+    "fuseOpen": false,
+    "fuseOpenedAtEpochSeconds": null,
+    "globalCooldownRemainingSeconds": 0,
+    "integrity": "valid",
+    "lastAutoAtEpochSeconds": 0,
+    "maxAutoMutationsPerHour": 3,
+    "mode": "normal",
+    "routeStage": "observe"
+  },
+  "projectionError": null,
+  "schemaVersion": 1
+}
+error(SafeAllocator): leaked [addr: 7f05281dab50, len: 160 (0xa0) align: 8] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da950, len: 41 (0x29) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da870, len: 54 (0x36) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da7a0, len: 45 (0x2d) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da6e8, len: 35 (0x23) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da5d0, len: 272 (0x110) align: 8] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da588, len: 35 (0x23) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da4c0, len: 56 (0x38) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da498, len: 29 (0x1d) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da440, len: 56 (0x38) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281da348, len: 51 (0x33) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f0528110848, len: 19 (0x13) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f0528110760, len: 4 (0x4) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05281106d0, len: 4 (0x4) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f0528110298, len: 1043 (0x413) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05280d3948, len: 733 (0x2dd) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f05280d2e78, len: 405 (0x195) align: 1] allocated at: 
+(empty stack trace)
+
+{
+  "auditError": null,
+  "auditEventHash": "c26ca3b888b58151d3f3d2cdc364acc66053d65d0b8dcd1ea2c816a7684d3039",
+  "changed": true,
+  "command": "route-stage",
+  "ok": true,
+  "policy": {
+    "autoConfirmed": false,
+    "autoConfirmedAtEpochSeconds": null,
+    "autoMutationsLastHour": 0,
+    "consecutiveRollbackFuseLimit": 2,
+    "consecutiveRollbacks": 0,
+    "corruptReason": null,
+    "executionEpoch": 2,
+    "fuseAcknowledged": false,
+    "fuseOpen": false,
+    "fuseOpenedAtEpochSeconds": null,
+    "globalCooldownRemainingSeconds": 0,
+    "integrity": "valid",
+    "lastAutoAtEpochSeconds": 0,
+    "maxAutoMutationsPerHour": 3,
+    "mode": "normal",
+    "routeStage": "assist"
+  },
+  "projectionError": null,
+  "schemaVersion": 1
+}
+error(SafeAllocator): leaked [addr: 7fac58465ab0, len: 160 (0xa0) align: 8] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac584658b0, len: 41 (0x29) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac584657d0, len: 54 (0x36) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58465700, len: 45 (0x2d) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58465648, len: 35 (0x23) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58465530, len: 272 (0x110) align: 8] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac584654e8, len: 35 (0x23) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac584644c0, len: 56 (0x38) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58464498, len: 29 (0x1d) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58464440, len: 56 (0x38) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58464348, len: 51 (0x33) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac583af7f0, len: 19 (0x13) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac583af708, len: 4 (0x4) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac583af678, len: 4 (0x4) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac583af240, len: 1043 (0x413) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58309920, len: 739 (0x2e3) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7fac58308e50, len: 404 (0x194) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f6092c4d968, len: 578 (0x242) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f6092c4c4c0, len: 56 (0x38) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f6092c4c498, len: 29 (0x1d) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f6092c4c440, len: 56 (0x38) align: 1] allocated at: 
+(empty stack trace)
+
+error(SafeAllocator): leaked [addr: 7f6092c4c348, len: 51 (0x33) align: 1] allocated at: 
+(empty stack trace)
+
+PASS: root execution policy epoch=2 mode=normal stage=assist
+step: observer
+PASS: observer wrote observation+topology and exactly-once baseline event
+step: apply
+apply-unit-rc=0
+PASS: native apply committed under systemd (generation=1)
+{
+  "ok": true,
+  "requestId": "local",
+  "result": {
+    "available": false,
+    "channel": "stable",
+    "current": null,
+    "platform": {
+      "arch": "x86_64",
+      "libc": "gnu",
+      "os": "linux"
+    },
+    "requiredApiVersion": 2,
+    "rollback": null,
+    "schemaVersion": 1,
+    "supported": true,
+    "unavailableReason": null
+  },
+  "schemaVersion": 3
+}
+PASS: native rillml status rc=0
+step: uninstall
+Rill Xray AI 运维助手已卸载；Xray 配置未被修改
+PASS: uninstall removed the native install and stopped units
+RXA_ACCEPTANCE_PASS

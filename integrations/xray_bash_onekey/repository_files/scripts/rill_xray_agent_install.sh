@@ -479,14 +479,15 @@ fi
 # runtime is an enhancement, never a single point of failure for the core
 # service. We resolve the signed stable index and activate a matching prebuilt;
 # ANY failure (network down, index/signature/checksum/probe error, unsupported
-# platform) leaves RillML Native unavailable and the agent on the Portable
-# Python fallback. A RillML failure never changes the install exit code, and
-# the core install result above is already final.
+# platform) leaves RillML Native unavailable while the core Agent keeps running
+# natively; there is no Python fallback in the payload. A RillML failure never
+# changes the install exit code, and the core install result above is already
+# final.
 if (( ! UPGRADE )) && [[ -x "$RILL_XRAY_AGENT_CLI" ]]; then
     if rxa_rillml install --probe lightweight >/dev/null 2>&1; then
         echo 'RillML 预编译运行时安装完成；RillML Native 已启用'
     else
-        echo 'RillML 预编译运行时暂不可用；保持 Portable Python 回退'
+        echo 'RillML 预编译运行时暂不可用；核心 Agent 继续原生运行（无 Python 回退）'
     fi
 else
     echo 'RillML 预编译运行时跳过（CLI 不可用）'

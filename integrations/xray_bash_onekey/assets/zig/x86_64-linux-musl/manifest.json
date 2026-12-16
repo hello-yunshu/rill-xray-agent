@@ -6,7 +6,7 @@
   "optimize": "ReleaseSafe",
   "linkage": "static",
   "buildCommit": "",
-  "sourceSha256": "9fbab4ab582d2f7b39b34866f2352406ba02a4417790a57b7aec2d82a4715f83",
+  "sourceSha256": "03e8b0bcefa8e7d7b07e74020952f6ea5cb63838b05aae5fb3b266c7285b78f3",
   "files": [
     {
       "name": "rill-xray-agent",
@@ -45,8 +45,8 @@
     },
     {
       "name": "rill-xray-agent-runtime",
-      "bytes": 7184168,
-      "sha256": "fc951f185e7648781fcbf16b94215548e534df7c2b13c8495ac1d6fce3752344"
+      "bytes": 7184192,
+      "sha256": "316aa2a1a65a49a482522b52b8185d7d55804f2c3fdf6e53d8903730f06cca88"
     },
     {
       "name": "rill-xray-agent-verify",

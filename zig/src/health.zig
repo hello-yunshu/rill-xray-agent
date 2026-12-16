@@ -71,6 +71,12 @@ pub fn scanTransactions(alloc: Allocator, root: []const u8, delivery_file: ?[]co
     if (!fs.isDirNoFollow(root)) return scan.value(alloc);
     const names = fs.listNames(alloc, root) catch return scan.value(alloc);
     for (names) |name| {
+        // Dot-prefixed entries are the installer's own staging area
+        // (`.upgrade-*`), not committed root transactions: the installer keeps
+        // it here while it replaces files, so scanning it would report a
+        // healthy install as "recovery required". Real transaction work dirs
+        // are sha256 hex names and never start with a dot.
+        if (name.len > 0 and name[0] == '.') continue;
         const w = std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, name }) catch continue;
         if (!fs.isDirNoFollow(w)) continue;
         scan.total += 1;

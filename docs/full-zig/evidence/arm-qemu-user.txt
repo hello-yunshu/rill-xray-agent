@@ -1,0 +1,15 @@
+# ARM 用户态执行证据（QEMU 仿真，非真机）
+
+$ qemu-aarch64-static aarch64-linux-musl/bin/rill-xray-agent --help
+rc=0
+
+$ qemu-aarch64-static aarch64-linux-musl/bin/rill-xray-agent-verify native-payload \
+    --root aarch64-linux-musl --triple aarch64-linux-musl --check
+native payload ok: aarch64-linux-musl (9 个入口)
+
+$ qemu-arm-static arm-linux-musleabihf/bin/rill-xray-agent --help
+rc=0
+
+$ qemu-arm-static arm-linux-musleabihf/bin/rill-xray-agent-verify native-payload \
+    --root arm-linux-musleabihf --triple arm-linux-musleabihf --check
+native payload ok: arm-linux-musleabihf (9 个入口)
