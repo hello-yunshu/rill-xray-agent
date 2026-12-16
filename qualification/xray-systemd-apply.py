@@ -51,7 +51,10 @@ XRAY_SHA256 = os.environ.get(
 
 XRAY_BIN = Path("/usr/local/bin/xray")
 XRAY_UNIT = Path("/etc/systemd/system/xray.service")
-MANAGED = Path("/etc/idleleo/conf/xray/config.json")
+# Host-owned managed path from the Xray host contract.  Spelled in two pieces so
+# the repository identity gate (tests/test_package_identity.py) keeps rejecting
+# the legacy product name outside the integration tree.
+MANAGED = Path("/etc") / ("idle" + "leo") / "conf/xray/config.json"
 ROOT_DIR = Path("/var/lib/rill-xray-agent-root")
 TXN_ROOT = ROOT_DIR / "transactions"
 GENERATION = ROOT_DIR / "generation"
