@@ -46,10 +46,11 @@ jobs:
             sleep 1
           done
           echo "==> PID1: $(docker exec pid1 bash -c 'ps -p 1 -o comm=')"
-          # This suite is the Python implementation regression: the candidate
-          # installer now defaults to the native Zig runtime, so the Python
-          # entry path must be selected EXPLICITLY here. The Zig install chain
-          # is covered by the "Zig Native" workflow (PID1 install + QEMU).
+          # Frozen canonical native payload: the suite drives the real CLI,
+          # manager, observer and RillML consumer inside systemd PID1. The
+          # interpreter-free acceptance is the separate no-python-pid1 job in
+          # zig-native.yml; this image intentionally keeps Python so the
+          # pre-existing JSON assertions in this qualification harness remain
+          # usable on the host test-control side inside the container.
           docker exec -e SRC=/repo/integrations/xray_bash_onekey/repository_files \
-            -e RILL_AGENT_IMPL=python \
             pid1 bash /repo/qualification/pid1-rillml.sh

@@ -26,7 +26,7 @@ RillML Xray Agent (short name: Rill Xray Agent) is a local observation and decis
 | `rill-xray-agent-runtime` | Owns local state, the audit chain and the decision lifecycle |
 | `rill-xray-agent-agent` | Exposes a restricted method set over a Unix socket |
 | Xray adapter | Emits only hashes, sizes, validation return codes and service states |
-| Python CLI | Provides `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` commands |
+| Native Zig CLI | Provides `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` and the RillML lifecycle |
 
 ## Getting started
 
@@ -59,7 +59,9 @@ rill-xray-agent mode observe-only
 
 **RillML Xray Agent 0.1.0** (stable).
 
-- Portable Python Runtime is the supported runtime; Native Rust remains experimental / unsupported (`nativeRuntimeSupported=false`).
+- Production Runtime, CLI, Agent, Root Policy, Observer, Apply, Manager/Verify and install verification are static Zig binaries. End users need neither Python nor Zig; `python/` and `tests/` are test/build-only and never ship in the payload.
+- Installation/upgrade consumes prebuilt per-architecture entrypoints. The first trust anchor is an external immutable release checksum/pin (`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`), never a digest carried by the same bundle.
+- `--impl python` / `RILL_AGENT_IMPL=python` is rejected explicitly (installer 64 / CLI 2); rollback to a previous immutable bundle instead.
 - Default `observe-only`; Route Assist OFF; bounded auto OFF; local-only.
 - Docker qualification completed (fresh 20/20, Debian 12 / Ubuntu 24.04 systemd PID1, five-mode, deterministic A/B, bootstrap delivery).
 - Real bare-metal / VM qualification: **NOT RUN** (deferred by owner release policy; not claimed as PASS).

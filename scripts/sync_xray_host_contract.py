@@ -21,8 +21,17 @@ ROOT = Path(__file__).resolve().parents[1]
 ANCHOR = ROOT / "integrations/xray_bash_onekey/UPSTREAM_ANCHOR.json"
 CONFIG = ROOT / "config/default.json"
 PROVENANCE = ROOT / "PROVENANCE/upstream.json"
-BEGIN = b"# BEGIN RILL XRAY AGENT INTEGRATION"
-END = b"# END RILL XRAY AGENT INTEGRATION"
+REGIONS = {
+    "install.sh#RILL_XRAY_AGENT_INTEGRATION": (
+        b"# BEGIN RILL XRAY AGENT INTEGRATION",
+        b"# END RILL XRAY AGENT INTEGRATION",
+    ),
+    "install.sh#RILL_XRAY_AGENT_RELEASE_SURFACE": (
+        b"# BEGIN RILL XRAY AGENT RELEASE SURFACE",
+        b"# END RILL XRAY AGENT RELEASE SURFACE",
+    ),
+}
+INTEGRATION_SURFACE = "install.sh#RILL_XRAY_AGENT_INTEGRATION"
 
 
 def load(path: Path) -> dict:
@@ -49,16 +58,17 @@ def reviewed_install_blob(xray: Path, commit: str) -> tuple[str, str]:
     return resolved, git_output(xray, "rev-parse", f"{resolved}:install.sh")
 
 
-def host_surface(blob: bytes) -> bytes:
+def host_surface(blob: bytes, name: str = INTEGRATION_SURFACE) -> bytes:
     # The consumer checkout may use CRLF on Windows while GitHub serves the
     # reviewed source as LF. Hash the logical shell surface identically.
+    begin, end = REGIONS[name]
     blob = blob.replace(b"\r\n", b"\n")
-    start = blob.find(BEGIN)
-    end_marker = END + b"\n"
-    end = blob.find(end_marker, start)
-    if start < 0 or end < 0:
-        raise SystemExit("Xray install.sh host integration markers are missing")
-    return blob[start : end + len(end_marker)]
+    start = blob.find(begin)
+    end_marker = end + b"\n"
+    end_at = blob.find(end_marker, start)
+    if start < 0 or end_at < 0:
+        raise SystemExit(f"Xray install.sh host surface markers are missing: {name}")
+    return blob[start : end_at + len(end_marker)]
 
 
 def package_sums() -> None:
@@ -88,24 +98,36 @@ def main() -> int:
     reviewed_commit, reviewed_blob = reviewed_install_blob(xray, args.xray_sha)
     contract = load(xray / "repository_files/rill_integration/HOST_CONTRACT.json")
     digest = contract.get("digest")
-    if contract.get("schemaVersion") != 1 or contract.get("semanticVersion") != 1:
-        raise SystemExit("unsupported Xray Host Contract")
+    schema = contract.get("schemaVersion")
+    semantic = contract.get("semanticVersion")
+    if (schema, semantic) not in {(1, 1), (2, 2)}:
+        raise SystemExit(f"unsupported Xray Host Contract: schema={schema} semantic={semantic}")
     if not isinstance(digest, str) or len(digest) != 64:
         raise SystemExit("invalid Xray Host Contract digest")
-    expected_surface_sha = contract.get("hostOwnedFiles", {}).get(
-        "install.sh#RILL_XRAY_AGENT_INTEGRATION"
-    )
-    actual_surface_sha = hashlib.sha256(host_surface((xray / "install.sh").read_bytes())).hexdigest()
-    if expected_surface_sha != actual_surface_sha:
-        raise SystemExit("Xray Host Contract does not match install.sh")
+    surfaces = contract.get("hostOwnedFiles")
+    expected_surfaces = {INTEGRATION_SURFACE} if schema == 1 else set(REGIONS)
+    if not isinstance(surfaces, dict) or set(surfaces) != expected_surfaces:
+        raise SystemExit(f"Xray Host Contract surfaces mismatch for schema {schema}")
+    install_blob = (xray / "install.sh").read_bytes()
+    for name in sorted(expected_surfaces):
+        actual_surface_sha = hashlib.sha256(host_surface(install_blob, name)).hexdigest()
+        if surfaces.get(name) != actual_surface_sha:
+            raise SystemExit(f"Xray Host Contract does not match install.sh: {name}")
 
     anchor = load(ANCHOR)
     before = anchor.get("hostContractDigest")
     output = args.github_output.resolve() if args.github_output else None
-    if (before == digest
-            and anchor.get("reviewedCommit") == reviewed_commit
-            and anchor.get("reviewedInstallScriptBlob") == reviewed_blob):
-        print("NO_CHANGE")
+    # Only the semantic contract digest may create an automated PR.  An
+    # unrelated Xray commit (audit metadata drift) with the same verified host
+    # surface must not produce a new branch or a new commit here.
+    if before == digest:
+        if anchor.get("reviewedCommit") != reviewed_commit:
+            print(
+                "NO_CHANGE (audit metadata drift only: "
+                f"{anchor.get('reviewedCommit')} -> {reviewed_commit} keeps host contract {digest})"
+            )
+        else:
+            print("NO_CHANGE")
         if output:
             output.parent.mkdir(parents=True, exist_ok=True)
             with output.open("a") as handle:
@@ -116,7 +138,8 @@ def main() -> int:
     reviewed_at = args.reviewed_at or dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     anchor.update({
         "hostContractDigest": digest,
-        "hostContractSchema": contract["schemaVersion"],
+        "hostContractSchema": schema,
+        "hostContractSemanticVersion": semantic,
         "reviewedAt": reviewed_at,
         "reviewedCommit": reviewed_commit,
         "reviewedInstallScriptBlob": reviewed_blob,
@@ -129,7 +152,8 @@ def main() -> int:
     integration.update({
         "enabled": False,
         "observeOnly": True,
-        "hostContractSchema": contract["schemaVersion"],
+        "hostContractSchema": schema,
+        "hostContractSemanticVersion": semantic,
         "hostContractDigest": digest,
         "upstreamRepository": contract["repository"],
     })
@@ -139,7 +163,8 @@ def main() -> int:
     provenance_xray = provenance.setdefault("xray", {})
     provenance_xray.update({
         "hostContractDigest": digest,
-        "hostContractSchema": contract["schemaVersion"],
+        "hostContractSchema": schema,
+        "hostContractSemanticVersion": semantic,
         "reviewedAt": reviewed_at,
         "reviewedCommit": args.xray_sha,
         "reviewedInstallScriptBlob": reviewed_blob,

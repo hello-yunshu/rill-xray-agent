@@ -1,0 +1,39 @@
+Convergence candidate: trae/full-zig-convergence @ 145ffab (native payload built from 8b8a3d5)
+Collected from GitHub Actions on 2026-12-16.
+
+Zig Native, run 49799631099 (success, 11/11)
+  Frozen bundle install (debian12 PID1)            success
+  build+test (ubuntu-24.04)                        success
+  build+test (debian-12)                           success
+  no-Python PID1 (ubuntu2404)                      success
+  no-Python PID1 (debian12)                        success
+  PID1 install (ubuntu2404)                        success
+  PID1 install (debian12)                          success
+  systemd PID1 smoke (ubuntu-24.04)                success
+  systemd PID1 smoke (debian-12)                   success
+  qemu install+ipc (aarch64)                       success
+  qemu install+ipc (armv7)                         success
+
+Source Gates, run 49799631124 (success, 3/3)
+  source                                           success
+  RillML remote consumer (gnu)                     success
+  RillML remote consumer (musl)                    success
+
+PID1 Systemd, run 49799631090 (success)
+
+What these prove:
+- the frozen canonical bundle installs through the real bootstrap with a pinned
+  helper digest on Debian 12 and Ubuntu 24.04, and on aarch64/armv7 under QEMU,
+  with the ELF/manifest identity gate and the business IPC client;
+- no-Python PID1 suites pass on both distros, i.e. the target image needs and
+  invokes no Python or Zig toolchain;
+- the RillML consumer fetches and verifies the real signed v1.5.3 index and the
+  real prebuilt asset for gnu and musl;
+- source gates: native unit tests, native RillML black-box, native apply
+  black-box matrix, native observer tests, 53 isolated Python modules, schemas,
+  xray integration, no-build gate, package tree/sums, canonical manifest and
+  public-history hygiene.
+
+Not covered by CI: a real Xray binary restarting under systemd on the target
+host (the PID1 images carry no Xray release), and the downstream host contract
+(see docs/full-zig/downstream-handoff.md).

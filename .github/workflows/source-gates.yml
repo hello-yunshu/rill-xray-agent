@@ -16,8 +16,41 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           persist-credentials: false
+      - name: Install Zig 0.17.1 for native manager contract tests
+        run: |
+          curl -fsSLo /tmp/zig.tar.xz "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz"
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum -c -
+          mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
+      - name: Build all native production entrypoints
+        run: cd zig && /opt/zig/zig build -Dtarget=x86_64-linux-musl --release=safe
+      - name: Native unit tests
+        run: cd zig && /opt/zig/zig build test --summary all
+      - name: Build isolated RillML fault-injection test binary (never shipped)
+        run: |
+          cd zig
+          /opt/zig/zig build -Dtarget=x86_64-linux-musl --release=safe \
+            -Drillml-test-hooks=true --prefix "$RUNNER_TEMP/rxa-zig-test-out"
+      - name: Native RillML consumer black-box tests (signed fixtures, no upstream build)
+        run: |
+          PYTHONPATH=python RXA_RILLML_NATIVE="$RUNNER_TEMP/rxa-zig-test-out/bin/rill-xray-agent-rillml" \
+            python3 -m unittest -v tests.test_rillml_native_consumer
+      - name: Build isolated Apply fault-injection test binary (never shipped)
+        run: |
+          cd zig
+          /opt/zig/zig build -Dtarget=x86_64-linux-musl --release=safe \
+            -Dapply-test-hooks=true --prefix "$RUNNER_TEMP/rxa-apply-test-out"
+      - name: Native Apply black-box matrix (commit, rollback, gates, recovery, spool)
+        run: |
+          PYTHONPATH=python RXA_APPLY_NATIVE="$RUNNER_TEMP/rxa-apply-test-out/bin/rill-xray-agent-apply" \
+            python3 -m unittest -v tests.test_apply_native_blackbox
+      - name: Native Observer behavior tests (concurrency, real paths, projection)
+        run: |
+          PYTHONPATH=python RXA_OBSERVER_NATIVE="$PWD/zig/zig-out/bin/rill-xray-agent-observer" \
+            python3 -m unittest -v tests.test_observer_concurrency tests.test_observer_real_paths
       - run: python3 -m pip install jsonschema
       - run: python3 scripts/run_all_checks.py
+        env:
+          RILL_XRAY_AGENT_MANAGE: ${{ github.workspace }}/zig/zig-out/bin/rill-xray-agent-manage
       - name: RillML no-downstream-build gate (never compile RillML here, §44)
         run: python3 scripts/verify_no_build_gate.py --root .
       - name: Verify reviewed Xray host-owned install surface

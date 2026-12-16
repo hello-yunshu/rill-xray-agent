@@ -1,7 +1,8 @@
 # Files added to the host repository
 
-- `scripts/rill_xray_agent_*.sh`
-- `scripts/rill_xray_agent_observe.py`
+- `scripts/rill_xray_agent_*.sh` (thin host adapters; business logic lives in
+  the static Zig payload under `assets/zig/<triple>/bin/`)
+- `assets/zig/<triple>/bin/rill-xray-agent-*` native entrypoints
 - `systemd/rill-xray-agent-*`
 - `rill_payload/`
 - `assets/rill-xray-agent-xray-bundle.tar.gz`

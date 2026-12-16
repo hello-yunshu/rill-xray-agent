@@ -14,6 +14,14 @@ pub const doctor = @import("doctor.zig");
 pub const rillml = @import("rillml.zig");
 pub const runtime_service = @import("runtime_service.zig");
 pub const apply = @import("apply.zig");
+pub const observer = @import("observer.zig");
+pub const root_txn = @import("root_txn.zig");
+pub const route_compiler = @import("route_compiler.zig");
+pub const process_util = @import("process_util.zig");
+pub const archive_verify = @import("archive_verify.zig");
+pub const payload_verify = @import("payload_verify.zig");
+// backup.zig is imported directly by the manage entrypoint and by the test
+// root; it is deliberately NOT part of the Runtime's lib closure.
 
 test {
     _ = util;
@@ -32,4 +40,10 @@ test {
     _ = rillml;
     _ = runtime_service;
     _ = apply;
+    _ = observer;
+    _ = root_txn;
+    _ = route_compiler;
+    _ = process_util;
+    _ = archive_verify;
+    _ = payload_verify;
 }

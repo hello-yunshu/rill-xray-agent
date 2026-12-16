@@ -269,7 +269,7 @@ pub const AutoPolicy = struct {
         if (!self.integrity_valid) return error.AutoPolicyIntegrity;
     }
 
-    fn processedKind(self: *AutoPolicy, kind: []const u8) !*util.ObjectMap {
+    fn processedKind(self: *AutoPolicy, kind: []const u8) !*util.Value {
         const processed = self.state.object.getPtr("processedOutcomes").?;
         if (processed.object.getPtr(kind)) |m| return m;
         try util.put(processed, kind, util.objAlloc(util.scratch()));

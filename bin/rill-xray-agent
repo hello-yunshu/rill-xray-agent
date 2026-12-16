@@ -1,6 +1,13 @@
-#!/usr/bin/env python3
-from pathlib import Path
-import sys
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'python'))
-from rill_xray_agent.cli import main
-raise SystemExit(main())
+#!/bin/sh
+# Source-tree compatibility entrypoint. Production installs carry the verified
+# static ELF at this name; this wrapper only runs a locally built native binary
+# from zig/zig-out and never invokes Python.
+set -eu
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+root=$(dirname -- "$here")
+candidate="${RILL_XRAY_AGENT_NATIVE_CLI:-$root/zig/zig-out/bin/rill-xray-agent}"
+if [ ! -x "$candidate" ]; then
+    echo "rill-xray-agent: native CLI not built; run 'cd zig && zig build --release=safe' (production users install the prebuilt bundle)" >&2
+    exit 69
+fi
+exec "$candidate" "$@"

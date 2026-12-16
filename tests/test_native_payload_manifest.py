@@ -363,7 +363,9 @@ class CommittedBundleTest(unittest.TestCase):
                 self.assertIn(name, members)
                 self.assertEqual(hashlib.sha256(members[name]).hexdigest(), entry['sha256'])
                 self.assertIn(entry['name'], validator.PRODUCTION_ENTRYPOINTS)
-            self.assertNotIn(f'assets/zig/{triple}/bin/rill-xray-agent-apply', members)
+            # FZ-03: Apply is a first-class production entrypoint now that the
+            # root transaction/executor path is native; it is never a research
+            # or benchmark binary (the validator enforces the exact allowlist).
 
 
 if __name__ == '__main__':

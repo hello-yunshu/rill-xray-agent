@@ -28,6 +28,29 @@ check() {
 SRC=${SRC:-/src}
 VERSION=${VERSION:-1.0.0}
 
+# ELF identity without `file`/`readelf`: those are not part of a minimal target
+# image, and requiring them made this check fail for the wrong reason. Read the
+# 20-byte header with od (coreutils) and compare magic, class and machine with
+# the host architecture.
+elf_identity_ok() {
+    local path=$1 hdr magic class machine want_class want_machine host
+    [ -f "$path" ] && [ -r "$path" ] || return 1
+    hdr=$(od -An -tx1 -N20 "$path" 2>/dev/null | tr -d ' \n')
+    [ ${#hdr} -eq 40 ] || return 1
+    magic=$(printf '%s' "$hdr" | cut -c1-8)
+    class=$(printf '%s' "$hdr" | cut -c9-10)
+    machine=$(printf '%s' "$hdr" | cut -c37-40)
+    [ "$magic" = "7f454c46" ] || return 1
+    host=$(uname -m)
+    case $host in
+        x86_64|amd64) want_class=02; want_machine=3e00 ;;
+        aarch64|arm64) want_class=02; want_machine=b700 ;;
+        armv7l|armv7|armv6l|arm) want_class=01; want_machine=2800 ;;
+        *) return 1 ;;
+    esac
+    [ "$class" = "$want_class" ] && [ "$machine" = "$want_machine" ]
+}
+
 # ---------------------------------------------------------------------------
 # Qualification provenance metadata (independent, auditable header).
 # Emitted FIRST so a log proves its runtime environment + exact subject.
@@ -214,7 +237,20 @@ check "config defaults routeAssist=false" test "$(cfg routeAssistEnabled)" = "Fa
 check "config defaults boundedAuto=false" test "$(cfg boundedAutoAllowed)" = "False"
 check "config defaults localOnly=true" test "$(cfg localOnly)" = "True"
 check "config mode=observe-only" test "$(cfg mode)" = "observe-only"
-check "installed version == ${VERSION}" python3 -c 'import sys; sys.path.insert(0,"/opt/rill-xray-agent/python"); import rill_xray_agent as m; assert m.__version__==sys.argv[1], m.__version__' "$VERSION"
+check "installed implementation is native Zig ELF" \
+    elf_identity_ok /opt/rill-xray-agent/bin/rill-xray-agent
+check "installed ELF identity matches implementation.json" python3 -c '
+import hashlib, json
+d = json.load(open("/etc/rill-xray-agent/implementation.json"))
+rec = d["files"]["rill-xray-agent"]
+raw = open("/opt/rill-xray-agent/bin/rill-xray-agent", "rb").read()
+assert d["implementation"] == "zig", d["implementation"]
+assert len(raw) == rec["bytes"], (len(raw), rec["bytes"])
+assert hashlib.sha256(raw).hexdigest() == rec["sha256"], "manifest digest mismatch"
+assert d["buildCommit"]
+assert len(d["sourceSha256"]) == 64
+'
+check "installed config candidate == ${VERSION}" test "$(rxa_get candidate)" = "$VERSION"
 
 echo "=== RillML prebuilt native runtime (Batch D) ==="
 check "RillML root current tree + state present" bash -c 'test -d "$1/current" && test -f "$1/state.json"' _ "$RILLML_ROOT"

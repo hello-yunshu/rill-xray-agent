@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "task": "Rill-Xray-Agent-Final-Convergence-Goal",
+  "item": "A03",
+  "date": "2026-12-16",
+  "binary": {
+    "path": "integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime",
+    "sha256": "36fc3dee4c0032af864a67874457a288514fa3c47f0ada81108773873cb2de17",
+    "note": "runtime_service.zig/main_runtime.zig/ipc.zig were not modified by this task; the frozen binary is the one exercised here and is re-frozen unchanged by A04 (compare SHA after rebuild)."
+  },
+  "windows": [
+    {
+      "label": "health+snapshot 60s",
+      "requests": 69114,
+      "failures": 0,
+      "rss_start_kb": 5416,
+      "rss_end_kb": 6152,
+      "rss_hwm_kb": 6308,
+      "rss_slope_steady_kb_per_req": 0.0,
+      "fds_end": 4,
+      "retained_allocations_at_exit": 31
+    },
+    {
+      "label": "routeHistory+diagnose 60s",
+      "requests": 70283,
+      "failures": 0,
+      "rss_start_kb": 5416,
+      "rss_end_kb": 6404,
+      "rss_hwm_kb": 6424,
+      "rss_slope_steady_kb_per_req": -0.0,
+      "fds_end": 12,
+      "retained_allocations_at_exit": 33
+    },
+    {
+      "label": "mutations every 50 requests (4606 req / ~92 mutations)",
+      "retained_allocations_at_exit": 551,
+      "rss_end_kb": 7120,
+      "rss_hwm_kb": 10844
+    },
+    {
+      "label": "mutations every 500 requests (12535 req / ~25 mutations)",
+      "retained_allocations_at_exit": 194,
+      "rss_end_kb": 7316,
+      "rss_hwm_kb": 7996
+    },
+    {
+      "label": "mixed 128KiB big requests every 25, 4 clients, 10 minutes",
+      "requests": 65815,
+      "big_requests": 2633,
+      "failures": 0,
+      "duration_seconds": 600.1,
+      "rss_start_kb": 5416,
+      "rss_end_kb": 7736,
+      "rss_hwm_kb": 20408,
+      "rss_slope_steady_kb_per_req": 0.05,
+      "fds_end": 9,
+      "threads_end": 17,
+      "latency_ms_p50": 23.595,
+      "latency_ms_p95": 104.753,
+      "retained_allocations_at_exit": 1069
+    }
+  ],
+  "oversize_negative": {
+    "frame_bytes": 1052672,
+    "response": {
+      "error": {"code": "transportError", "message": "read failed"},
+      "ok": false,
+      "requestId": "unknown",
+      "schemaVersion": 3
+    },
+    "daemon_alive_after": true,
+    "health_after_ok": true,
+    "legal_128KiB_request_ok": true
+  },
+  "attribution": {
+    "per_request_retained_allocations": "not observed: 69k and 70k request windows stay at 31-33 retained allocations with flat RSS",
+    "per_completed_mutation_retained_allocations": "~5.7-6.5 allocations per completed mutation",
+    "bound": "runtime_service.zig evicts completed records above max_completed (default 4096), so the retained set is bounded by that capacity, not by request count",
+    "rss_interpretation": "the 10-minute mixed window peaks at 20.4 MiB VmHWM because 2633 x 128 KiB request bodies churn the page allocator; end RSS 7.7 MiB with no monotonic per-request slope"
+  },
+  "consumed_prior_evidence": "docs/full-zig/evidence/convergence-soak-60m.json (159276 requests, 0 failures, same runtime logic) stays valid; only these targeted windows were added.",
+  "conclusion": "No unbounded growth, no descriptor or thread leak, no per-request heap retention. The exit-time allocator report lists long-lived completed-mutation state that shutdown does not free; it is capacity-bounded, so no code change was required for A03."
+}

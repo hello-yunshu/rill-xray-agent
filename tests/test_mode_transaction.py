@@ -25,11 +25,11 @@ case "$cmd" in
         else
             printf '%s' "$1" > "${RXA_RUNTIME_STATE}"
         fi
-        printf '%s\\n' "{\\"ok\\":true,\\"result\\":{\\"mode\\":\\"$1\\"}}"
+        printf '%s\\n' "{\\"schemaVersion\\":3,\\"requestId\\":\\"mode-stub\\",\\"method\\":\\"mode\\",\\"ok\\":true,\\"result\\":{\\"mode\\":\\"$1\\"}}"
         ;;
     config)
         mode=$(cat "${RXA_RUNTIME_STATE}" 2>/dev/null || printf 'observe-only')
-        printf '%s\n' "{\\"ok\\":true,\\"result\\":{\\"mode\\":\\"${mode}\\",\\"routeAssistEnabled\\":false,\\"boundedAutoAllowed\\":false}}"
+        printf '%s\n' "{\\"schemaVersion\\":3,\\"requestId\\":\\"config-stub\\",\\"method\\":\\"config\\",\\"ok\\":true,\\"result\\":{\\"mode\\":\\"${mode}\\",\\"routeAssistEnabled\\":false,\\"boundedAutoAllowed\\":false}}"
         ;;
     *) exit 66 ;;
 esac

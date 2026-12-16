@@ -10,7 +10,7 @@ by cross-repository automation; audit-only provenance is deliberately excluded.
 
 The distribution bundle is self-sufficient: it carries ``assets/zig/<triple>``
 for the three supported targets (exact whitelist: ``manifest.json``,
-``SHA256SUMS`` and the four production entrypoints). Without it the installer's
+``SHA256SUMS`` and the production entrypoints). Without it the installer's
 default Zig implementation could never be installed from a real download, so
 the bundle contents are verified member-by-member here.
 
@@ -49,8 +49,14 @@ CANONICAL_DERIVED_PATHS = frozenset({
 # Native payload contract (shared with the shipped validator).
 NATIVE_TRIPLES = ("x86_64-linux-musl", "aarch64-linux-musl", "arm-linux-musleabihf")
 NATIVE_ENTRYPOINTS = (
+    "rill-xray-agent",
     "rill-xray-agent-agent",
+    "rill-xray-agent-apply",
     "rill-xray-agent-auto-evaluate",
+    "rill-xray-agent-install",
+    "rill-xray-agent-manage",
+    "rill-xray-agent-observer",
+    "rill-xray-agent-rillml",
     "rill-xray-agent-root-policy",
     "rill-xray-agent-runtime",
 )
@@ -71,15 +77,17 @@ def native_root(triple: str) -> Path:
 
 
 # Top-level source dirs that must be byte-identical to their payload mirrors.
+# FZ-06: bin/ is no longer mirrored into the payload. Production entrypoints are
+# the prebuilt static ELFs under assets/zig/<triple>/bin; the source-tree bin/
+# wrappers only exec a local zig/zig-out build and are pinned as source instead.
 MIRROR_PAIRS = [
-    (ROOT / "python" / "rill_xray_agent", REPO_FILES / "rill_payload/python/rill_xray_agent"),
-    (ROOT / "bin", REPO_FILES / "rill_payload/bin"),
     (ROOT / "config", REPO_FILES / "rill_payload/config"),
     (ROOT / "systemd", REPO_FILES / "rill_payload/systemd"),
 ]
 
 # Top-level files pinned as-is (schema/version metadata, no payload mirror).
 PINNED_SOURCES = [
+    ROOT / "bin",
     ROOT / "schemas",
     ROOT / "PROVENANCE",
     ROOT / "VERSION",
@@ -159,6 +167,12 @@ def expected_bundle_members() -> set[str]:
     names = {
         rel.removeprefix(prefix) for rel in raws
         if Path(rel).name not in BUNDLE_EXCLUDE
+        # Retired Python implementation/launchers were deleted from the
+        # payload; their git index entries remain until the candidate commit
+        # but must not be expected as bundle members.
+        and not rel.removeprefix(prefix).startswith(
+            ("rill_payload/bin/", "rill_payload/python/"))
+        and rel.removeprefix(prefix) != "scripts/rill_xray_agent_observe.py"
     }
     for triple in NATIVE_TRIPLES:
         names |= {f"{NATIVE_BUNDLE_PREFIX}/{triple}/{rel}" for rel, _mode in native_members(triple)}

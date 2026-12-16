@@ -14,8 +14,23 @@
 const std = @import("std");
 const util = @import("util.zig");
 const fs = @import("fsutil.zig");
+const consumer = @import("rillml_consumer.zig");
 
 pub const Allocator = std.mem.Allocator;
+
+/// Root-only manager entrypoint used by the future native CLI. `args[0]` is
+/// `status|resolve|install|upgrade|reinstall|rollback` (without the leading
+/// `rillml` token). On success the returned Value is the manager `result`, not
+/// the CLI envelope. Root enforcement and `rootRequired` are explicit.
+pub const dispatchCli = consumer.dispatchCli;
+pub const ConsumerError = consumer.Error;
+pub const errorCode = consumer.errorCode;
+pub const errorReason = consumer.errorReason;
+pub const errorMessage = consumer.errorMessage;
+pub const verifyIndexBytes = consumer.verifyIndexBytes;
+pub const selectRuntimeArtifact = consumer.selectRuntime;
+pub const probeRuntime = consumer.probeRuntime;
+pub const downloadArtifact = consumer.downloadArtifact;
 pub const SUPPORTED_API_VERSION: i64 = 2;
 
 pub const Platform = struct {
@@ -444,6 +459,14 @@ test "rillml status never degrades a lock failure to an unlocked verified read" 
     info = try inspect(a, root);
     try std.testing.expect(info.available);
     try std.testing.expectEqualStrings("1.2.3", info.version.?);
+}
+
+test "production RillML consumer pins match the audited v1.5.3 contract" {
+    try std.testing.expectEqualStrings("rillml-examples-2026-001", consumer.DEFAULT_PUBLISHER_KEY_ID);
+    try std.testing.expectEqualStrings("29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e", consumer.DEFAULT_PUBLIC_KEY_HEX);
+    try std.testing.expectEqualStrings("1.5.3", consumer.EXPECTED_RELEASE_VERSION);
+    try std.testing.expect(std.mem.endsWith(u8, consumer.STABLE_INDEX_URL, "/v1.5.3/stable-index.json"));
+    try std.testing.expectEqual(@as(i64, 2), consumer.SUPPORTED_API_VERSION);
 }
 
 test "a world-writable installed binary is never reported as verified" {

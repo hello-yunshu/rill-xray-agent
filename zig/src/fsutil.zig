@@ -234,6 +234,13 @@ pub const Fd = struct {
         _ = linux.fchmod(self.fd, mode);
     }
 
+    pub fn setModeStrict(self: Fd, mode: u32) FsError!void {
+        switch (linux.errno(linux.fchmod(self.fd, mode))) {
+            .SUCCESS => {},
+            else => |e| return errnoToFs(e),
+        }
+    }
+
     pub fn readToEndAlloc(self: Fd, alloc: Allocator, max: usize) ![]u8 {
         var out = std.array_list.Managed(u8).init(alloc);
         var buf: [64 * 1024]u8 = undefined;

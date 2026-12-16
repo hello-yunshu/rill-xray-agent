@@ -1,0 +1,260 @@
+{
+  "schemaVersion": 1,
+  "task": "RILL_XRAY_AGENT_FULL_ZIG_CONVERGENCE_2026-12-16",
+  "baseline": {
+    "fetchedAt": "2026-12-16",
+    "originMain": "dfb060e7854319d532dab9d3dbbf135a2a0adec7",
+    "originMainParent": "a3e929be72f496c03ff615c1fdd627c1306ed272",
+    "tree": "7b6cf55ddfa7329aa9ba8854718571c55dfa3e1d",
+    "candidateBranch": "trae/full-zig-convergence",
+    "adoptedCandidate": "trae/agent-full-zig-native @ 0fefe730e66926f88eda850282d5fb290e77b87e",
+    "referenceCandidate": "trae/agent-full-zig-native-xtp4l5zt @ 3155c8f7b145295289081a4be354e9e8860417c8",
+    "mergeBase": "a3e929be72f496c03ff615c1fdd627c1306ed272",
+    "notes": [
+      "Latest main carries two commits the audited candidate predates: 49b9d47 (Rill publisher key rotation) and dfb060e (canonical manifest/sums refresh).",
+      "The convergence branch takes candidate A's audited tree as the single production port and re-applies latest main content on top; the two independent rewrites are never merged wholesale and no third implementation is introduced.",
+      "Candidate B contributed its VM apply/observer drill results and equivalence-contract observations only; its fail-open recovery scan and text-tar safety checks are rejected."
+    ]
+  },
+  "productionEntrypoints": [
+    {
+      "name": "rill-xray-agent",
+      "current": "bin/rill-xray-agent -> python/rill_xray_agent/cli.py",
+      "native": "main_cli.zig (planned/in progress)",
+      "contract": "argparse commands, IPC envelope v3, local root RillML lifecycle, JSON/help/errors",
+      "status": "native-complete"
+    },
+    {
+      "name": "rill-xray-agent-runtime",
+      "current": "native Zig; Python fallback",
+      "native": "main_runtime.zig + runtime_service.zig",
+      "contract": "stable IPC/state/audit/WAL",
+      "status": "reused + tx-scan lifetime fix"
+    },
+    {
+      "name": "rill-xray-agent-agent",
+      "current": "native Zig; Python fallback",
+      "native": "main_agent.zig",
+      "contract": "peer UID ACL and method allowlist",
+      "status": "reused"
+    },
+    {
+      "name": "rill-xray-agent-auto-evaluate",
+      "current": "native Zig; Python fallback",
+      "native": "main_auto-evaluate.zig",
+      "contract": "path triggered evaluator",
+      "status": "reused"
+    },
+    {
+      "name": "rill-xray-agent-root-policy",
+      "current": "native implementation exists; installer/manager may select Python",
+      "native": "main_root-policy.zig + policy.zig",
+      "contract": "status/confirm/revoke/safe-disable/fuse/reset/mode/route-stage, epoch/audit/projection",
+      "status": "native-complete differential pass"
+    },
+    {
+      "name": "rill-xray-agent-apply",
+      "current": "Python route_executor.py; native refuses after gates",
+      "native": "apply.zig + route compiler/root transaction (in progress)",
+      "contract": "spool safety, release/root/config/generation/intent gates, candidate pretest, durable transaction, restart, receipt, recovery",
+      "status": "native-complete pending final matrix rerun"
+    },
+    {
+      "name": "rill-xray-agent-observe",
+      "current": "scripts/rill_xray_agent_observe.py plus 5 Python modules",
+      "native": "main_observer.zig (in progress)",
+      "contract": "lock, journal/recovery/checkpoint, safe tree/topology projection, xray/nginx/systemctl metadata",
+      "status": "native-complete; native concurrency/path/projection tests"
+    },
+    {
+      "name": "rill-xray-agent-manage",
+      "current": "Python heredocs inside rill_xray_agent_manager.sh and verify.sh",
+      "native": "main_manage.zig (in progress)",
+      "contract": "config/mode/candidate/observer/health/auto/status/JSON helper rules; shell retains UI/dispatch",
+      "status": "native-complete; verify-static ELF/record fixes"
+    },
+    {
+      "name": "rill-xray-agent-rillml",
+      "current": "rillml_artifact.py + rillml_ed25519.py via CLI",
+      "native": "rillml.zig (in progress)",
+      "contract": "pinned index/key/signature/API/arch/download/staging/probe/lock/current/rollback/recovery",
+      "status": "native-complete; 17 black-box + root permission pass"
+    },
+    {
+      "name": "native payload/bootstrap verifier",
+      "current": "native_payload_check.py and Python tarfile pre-extraction",
+      "native": "planned native verify/bootstrap tool",
+      "contract": "exact manifest/ELF rules plus archive member safety, bounded extraction and independent outer SHA pin",
+      "status": "native archive/manifest/ELF verifier + external helper pin"
+    }
+  ],
+  "shellDependencies": [
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_manager.sh",
+      "functions": [
+        "rxa_get",
+        "rxa_set",
+        "rxa_rillml_status_display",
+        "rxa_root_policy_ok",
+        "rxa_root_policy_route_stage",
+        "rxa_capability_present",
+        "rxa_candidate_guard",
+        "rxa_verify_runtime_mode",
+        "rxa_observe_valid",
+        "rxa_observe_fresh",
+        "rxa_mode_state_matches_target",
+        "rxa_apply_mode",
+        "rxa_status_json",
+        "rxa_auto_status",
+        "rxa_verify_live_contract",
+        "rxa_diagnosis_summary",
+        "rxa_health_label",
+        "rxa_confidence_label",
+        "rxa_diagnose_display"
+      ],
+      "classification": "business rules in native manage; shell retains menu/display/systemctl/confirmation"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_install.sh",
+      "functions": [
+        "saved mode",
+        "native_triple/stage_native",
+        "unit_exec_args",
+        "payload validation",
+        "upgrade backup/restore"
+      ],
+      "classification": "thin download/account/systemd shell; native saved-mode/payload/stage-check/unit argv"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_verify.sh",
+      "functions": [
+        "static_check",
+        "runtime_check"
+      ],
+      "classification": "native identity/schema/live contract; no py_compile or Python JSON"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_bootstrap.sh",
+      "functions": [
+        "bundle SHA pin",
+        "tar member validation",
+        "safe extraction"
+      ],
+      "classification": "native durable intent; deferred payload removal after committed marker"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/scripts/rill_xray_agent_uninstall.sh",
+      "functions": [
+        "intent journal",
+        "remove Rill",
+        "host verification",
+        "commit/abort"
+      ],
+      "classification": "native observer ExecStart"
+    },
+    {
+      "path": "integrations/xray_bash_onekey/repository_files/systemd/rill-xray-agent-xray-observe.service",
+      "functions": [
+        "ExecStart=/usr/bin/python3 ... observe.py"
+      ],
+      "classification": "switch to fixed native observer entry"
+    }
+  ],
+  "releaseContract": {
+    "routeAssist": {
+      "supported": true,
+      "released": false
+    },
+    "boundedAuto": {
+      "supported": true,
+      "released": false
+    },
+    "defaultMode": "observe-only",
+    "productionRuntimeArgs": [
+      "--max-completed 4096",
+      "--ledger-max-entries 65536",
+      "--ledger-max-bytes 67108864",
+      "--replay-protection-seconds 21600"
+    ]
+  },
+  "evidence": {
+    "externalDirectory": "/tmp/rxa-full-zig-evidence",
+    "baselinePythonTests": "running at ledger creation; raw log and exit code retained externally",
+    "helpFixtures": "/tmp/rxa-full-zig-evidence/fz00/help",
+    "finalEvidenceDirectory": "docs/full-zig/acceptance.md + /mnt/storage/rxa-full-zig (raw logs)",
+    "applyMatrix": "104 PASS before runtime fix; runtime recovery 4 PASS after fix; final rerun pending"
+  },
+  "convergence": {
+    "keyRotation": {
+      "source": "main 49b9d47 python/rill_xray_agent/rillml_artifact.py",
+      "nativeModule": "zig/src/rillml_consumer.zig",
+      "anchors": {
+        "rillml-examples-2026-001": "29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e",
+        "rillml-examples-2026-002": "20ca447b4659b7f7fd8ae1eb3f74f4f6320c51b6c192857d6c54d921186eaf31"
+      },
+      "rules": [
+        "Trust is resolved from the signed publisherKeyId against a pinned table; unknown ids fail closed before any signature work.",
+        "Each publisher id is bound to exactly one key: no key enumeration, no index-supplied key, no SHA256-as-signature.",
+        "The id/key that validated the index is passed to the runtime handshake probe instead of a hard-coded default.",
+        "Fixture overrides require build-time rillml-test-hooks and can never move the production trust root."
+      ],
+      "pythonReferenceKept": "python/rill_xray_agent/rillml_artifact.py + tests/test_rillml_artifact.py carry main's rotation fix; python/ is reference-only and never shipped."
+    },
+    "ciRootCauses": {
+      "emptySpool": "native apply is the production executor: empty spool returns {schemaVersion,status:blocked,blockedBy:[no_pending_request],committedAtEpochSeconds} with rc=0 and zero state/spool mutation; the retired exit code 78 assertion is replaced and rejections keep null request columns.",
+      "rillmlFallback": "fallback:null is the intended post-Python contract; the equivalence test asserts both exact values and full equivalence of every other field.",
+      "pid1Elf": "the PID1 suite verified ELF via file/readelf, neither of which exists in the minimal target image; it now reads magic/class/machine with od and checks the implementation.json digest.",
+      "qemuJson": "QEMU install gates parsed compact JSON with whitespace-sensitive grep; they now parse implementation.json and the ELF header as data.",
+      "payloadBudget": "the budget covered four entrypoints and silently skipped the unsuffixed CLI binary; it now covers all ten entries with a measured 53,842,416 B x86_64 total against a 60 MiB ceiling (per-binary cap unchanged at 8 MiB).",
+      "historyHygiene": "blob 00bf4d3749d0 is not reachable from any current ref; a full clone of all heads/tags passes the scanner. Treated as a since-deleted branch at the failing run; the final head CI run is authoritative."
+    },
+    "frozenDistribution": {
+      "zigVersion": "0.17.1",
+      "optimize": "ReleaseSafe",
+      "triples": [
+        "x86_64-linux-musl",
+        "aarch64-linux-musl",
+        "arm-linux-musleabihf"
+      ],
+      "entrypointsPerTarget": 10,
+      "bundleSha256": "a33d7988fb93e3c57fb927f14c40a760911aa302d6383f4f22950bf355c05ed8",
+      "manifestFiles": 86,
+      "buildCommit": "8b8a3d59d228f891d7337fb414c97d09840cab21",
+      "pythonInBundle": false
+    },
+    "verification": [
+      "zig build test: 60 total, 58 pass / 2 skip (includes the 001/002 trust-table binding tests).",
+      "tests/zig_equivalence: 11 passed, including the structured empty-spool result and the intentional rillmlStatus fallback:null contract.",
+      "tests/test_rillml_native_consumer.py: 19 passed / 6 subtests on the isolated hook build, including unknown-publisher fail-closed and rotated-id mismatches.",
+      "tests/test_apply_native_blackbox.py: 7 passed on the production executor -- manual commit (managed rule rewritten, operator rule preserved, generation 0->1, state/result/receipt/commit-bundle), release gate closed, corrupt generation, unfinished transaction, restart-failure rollback, rollback-restart-failure RollbackUnverified, symlinked spool rejection; all negative cases assert zero byte changes.",
+      "Real Xray 26.11.9 accepts the managed config produced by the native commit (xray run -test -config), while service restart is fixture-driven.",
+      "scripts/verify_rillml_remote.py --expect-libc gnu: real v1.5.3 signed index verified under publisherKeyId rillml-examples-2026-001, 19,609,744 B prebuilt consumed.",
+      "Root lifecycle on the frozen x86_64 payload: real signed install with handshake probe (runtime 1.5.3), verified status, rollback fails closed when no previous version exists.",
+      "Frozen bundle install through the real bootstrap with pinned helper SHA: staged tree = 10 native ELFs, 0 .py files, no python payload directory (qualification/verify-native-identity.py).",
+      "Staged native runtime + CLI on the real socket: health=ready, canObserve/canRecommend true, canApply false.",
+      "Clean clone: 53 isolated Python modules, schemas, xray integration, no-build gate, project memory, package tree, package sums (408), canonical manifest --check (86 files, bundle a33d7988fb93) and public-history hygiene all pass.",
+      "60-minute mixed load on the frozen x86_64 runtime (docs/full-zig/evidence/convergence-soak-60m.json): completed=true, 159,276 requests over 3,600.1 s, 0 failures, daemon alive, RSS 5,416 -> 9,272 KB (HWM 27,424 KB, steady slope 0.09 KB/req), 17 threads and 6 fds stable, p50 32.6 ms / p95 128.9 ms / p99 192.0 ms.",
+      "CI on 145ffab: Zig Native run 49799631099 11/11 success (frozen bundle install on Debian 12 PID1, build+test on Debian 12 and Ubuntu 24.04, no-Python PID1 on both, PID1 install/smoke on both, qemu install+ipc on aarch64 and armv7), Source Gates run 49799631124 3/3 success (source gate + RillML remote gnu/musl), PID1 Systemd run 49799631090 success."
+    ],
+    "openItems": [
+      "Real-host Xray service restart: the transaction matrix uses the isolated xray fixture for restart and a real Xray binary only for config acceptance; no CI image carries an Xray release under systemd.",
+      "Downstream Xray_bash_onekey main 9560f39 cannot consume this payload as-is: the pin has no nativeHelpers map, rxa_release_bundle_install() extracts with tar before bootstrap runs, and install.sh still calls the removed Python observer.",
+      "ARM real hardware and ARM systemd PID1 remain unverified (QEMU user-mode and QEMU install+IPC are green)."
+    ]
+  },
+  "finalDecision": {
+    "status": "AGENT_NATIVE_READY / DOWNSTREAM_INTEGRATION_BLOCKED",
+    "rationale": [
+      "Every native, security and deployment gate in this repository is green on the frozen candidate, including the real three-architecture payload, no-Python install paths and the 60-minute load.",
+      "FULL_ZIG_READY_TO_MERGE additionally requires a validated downstream host contract and a real-host Xray restart; neither can be produced from this repository alone."
+    ],
+    "doNotDo": [
+      "Merge to main, tag, release, publish assets or trigger the downstream sync before the downstream owner applies the helper-pin, verify-before-extract and observer call-site changes.",
+      "Re-run the retired 12-hour soak or quote the historical 9e4cc266 numbers as this candidate."
+    ],
+    "evidence": [
+      "docs/full-zig/evidence/convergence-soak-60m.json",
+      "docs/full-zig/evidence/convergence-ci-145ffab.txt"
+    ]
+  }
+}
