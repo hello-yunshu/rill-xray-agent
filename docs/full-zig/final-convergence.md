@@ -158,11 +158,34 @@ sets `enabled: true` after both mains carry the final pair.
 
 | Gate | Result |
 |---|---|
-| Agent Zig Native (incl. A02 real Xray/systemd) | see §8 |
-| Agent Source Gates | see §8 |
-| Agent PID1 Systemd | see §8 |
-| Xray Test Install (24 checks incl. rill-qualification, five-mode, install matrix) | see §8 |
+| Agent Zig Native (incl. A02 real Xray/systemd) | SUCCESS — run 49884115471 |
+| Agent Source Gates | SUCCESS — run 49884115585 |
+| Agent PID1 Systemd | SUCCESS — run 49884115669 |
+| Xray Test Install (24 checks incl. rill-qualification, five-mode, install matrix) | SUCCESS — run 49849514310 on the native payload PR |
 
 ## 8. Workflow runs
 
-Filled from the final green runs on the merged mains.
+Green on head `f982213` (`trae/full-zig-convergence`, PR #32). The only commit
+after it edits this ledger and its `PACKAGE_SHA256SUMS` entry; every code and
+payload byte is the one these runs executed.
+
+| Workflow | Run | Jobs |
+|---|---|---|
+| `zig-native.yml` | [49884115471](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49884115471) | 13/13 SUCCESS, incl. `Real Xray + systemd apply/recovery (debian12 PID1)` |
+| `source-gates` | [49884115585](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49884115585) | SUCCESS |
+| `pid1-systemd.yml` | [49884115669](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49884115669) | SUCCESS |
+
+A02 output on that run: real Xray 26.11.9 under systemd PID1, apply commit with a
+real restart and loopback SOCKS data-plane proof, SIGKILL mid-apply followed by a
+recovery that restores the committed bytes/generation and restarts the real
+service, and a deliberately broken restart that keeps
+`rollbackUnverified` + `recovery_required` until the host is repaired and the
+retry commits generation 2 — `A02 result: 45 passed, 0 failed` (the whole job,
+including the 83-check native install suite that precedes it, is 126 PASS).
+
+Xray gates on the native payload PR (#189) ran before the final Agent anchor:
+24 checks SUCCESS (install matrix, minimal bootstrap, stats readout, true-fresh
+modes, `integration`, `security-regression`, `rill-qualification`, `release-gate`)
+with `release-candidate-gate` skipped by design (no release in this task). The
+pin-only follow-up after the Agent merge re-runs the same workflows on the final
+pair.
