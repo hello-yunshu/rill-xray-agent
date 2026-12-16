@@ -68,9 +68,16 @@ pinned upstream Xray 26.11.9 (`sha256 b651f7e1…`):
    `rollbackUnverified`, a new apply is refused with `recovery_required`, and the
    retry after unmask recovers and then applies.
 
-Production defect fixed while building the gate: the shipped apply oneshot had no
-`RILL_MANAGED_CONFIG`, so every real apply failed closed with
-`managed_config_missing`. The unit now carries the fixed host-owned path.
+Production defects fixed while building the gate:
+
+1. the shipped apply oneshot had no `RILL_MANAGED_CONFIG`, so every real apply
+   failed closed with `managed_config_missing`; the unit now carries the fixed
+   host-owned path;
+2. `ReadWritePaths=` named `/var/lib/rill-xray-agent-runtime/delivery`, which no
+   installer step created, so systemd refused the whole oneshot with
+   `226/NAMESPACE` before the binary ran; the installer now creates that state
+   directory (0750, owned by the runtime account) and both the install suite and
+   A02 assert it before an apply.
 
 ### A03 memory and large requests
 
@@ -92,8 +99,9 @@ Production defect fixed while building the gate: the shipped apply oneshot had n
 
 Rebuilt with the pinned Zig 0.17.1 / ReleaseSafe from the final tree (build
 commit `f7a5562`, source digest `0763dab8`): three targets, ten entrypoints each,
-static musl. Final canonical digest `ddab3e5a` → after the anchor updates
-`67895f5f` bundle / 86 files; helper digests `e2de9579`, `32f9a6e2`, `8556017e`.
+static musl. Final canonical digest `ddab3e5a` → bundle `99938ee6` / 86 files
+after the installer fix and the anchor updates; helper digests `e2de9579`,
+`32f9a6e2`, `8556017e`.
 
 - No Python implementation or launcher in the payload (one Python *validator*
   tool ships in `scripts/` for build verification only; it is not referenced by

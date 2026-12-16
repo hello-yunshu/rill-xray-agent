@@ -404,6 +404,9 @@ def phase_install() -> None:
           installed_unit.is_file()
           and "ProtectSystem=strict" in installed_unit.read_text(),
           str(installed_unit))
+    delivery = Path("/var/lib/rill-xray-agent-runtime/delivery")
+    check("apply sandbox paths exist before the oneshot starts", delivery.is_dir(),
+          str(delivery))
 
 
 def phase_policy() -> None:

@@ -346,6 +346,9 @@ check "audit chain written by the native runtime" bash -c 'test -s /var/lib/rill
 check "runtime state records the native implementation" bash -c 'python3 -c "import json;d=json.load(open(\"/etc/rill-xray-agent/implementation.json\"));assert d[\"implementation\"]==\"zig\",d"'
 check "config mode observe-only" mode_is observe-only
 check "production Apply unit uses the native executor" bash -c 'grep -q "bin/rill-xray-agent-apply" /etc/systemd/system/rill-xray-agent-apply.service && test -x /opt/rill-xray-agent/bin/rill-xray-agent-apply'
+# ReadWritePaths= in the shipped unit fails the whole oneshot (226/NAMESPACE)
+# when a listed path is missing, so the installer owns that directory.
+check "apply delivery directory exists before any apply" test -d /var/lib/rill-xray-agent-runtime/delivery
 check "operator drop-in untouched after install" user_dropin_intact
 check "installer-owned drop-in exists" test -f "$OUR_DROPIN"
 
