@@ -34,7 +34,7 @@ export RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA"
 export RILL_XRAY_AGENT_HELPER_FILE="$HELPER"
 export RILL_XRAY_AGENT_HELPER_SHA256="$HELPER_SHA"
 
-if bash "$BOOTSTRAP" >/tmp/nopy-install.log 2>&1; then ok "fresh native install"; else bad "fresh native install"; tail -20 /tmp/nopy-install.log; fi
+if bash "$BOOTSTRAP" 2>&1 | tee /var/tmp/nopy-install.log; then ok "fresh native install"; else bad "fresh native install"; tail -20 /var/tmp/nopy-install.log; fi
 check "runtime active" systemctl is-active --quiet rill-xray-agent-runtime
 check "agent active" systemctl is-active --quiet rill-xray-agent-agent
 pid=$(systemctl show -p MainPID --value rill-xray-agent-runtime)

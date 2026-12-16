@@ -441,7 +441,9 @@ def phase_happy_path() -> bytes:
           wait_data_plane(SECOND_DOMAIN, allowed=True), http_via_socks(SECOND_DOMAIN))
     write_request(Path("route-a"), MANAGED_DOMAIN, "rec-a02-commit-0001")
 
-    start_apply(blocking=True)
+    started = start_apply(blocking=True)
+    check("apply oneshot started", started.returncode == 0,
+          f"rc={started.returncode} {started.stdout}{started.stderr}")
     result = apply_result()
     check("real apply committed", result.get("status") == "committed", result)
     check("generation advanced to 1", generation() == 1, generation())
@@ -575,6 +577,13 @@ def phase_cleanup(server: subprocess.Popen) -> None:
     for unit in (APPLY_PATH_UNIT,):
         systemctl("stop", unit)
     log(f"==> transactions: {[p.name for p in (TXN_ROOT.iterdir() if TXN_ROOT.is_dir() else []) if p.is_dir()]}")
+    if FAIL:
+        log("==> apply unit state")
+        log(run(["systemctl", "status", APPLY_UNIT, "--no-pager"], timeout=30).stdout)
+        log("==> apply journal")
+        log(run(["journalctl", "-u", APPLY_UNIT, "--no-pager"], timeout=60).stdout[-4000:])
+        log(f"==> spool: {sorted(p.name for p in SPOOL.glob('*')) if SPOOL.is_dir() else 'missing'}")
+        log(f"==> root state: {sorted(str(p) for p in ROOT_DIR.iterdir()) if ROOT_DIR.is_dir() else 'missing'}")
 
 
 def main() -> int:
