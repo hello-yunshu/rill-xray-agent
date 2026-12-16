@@ -452,7 +452,6 @@ jobs:
           docker run -d --name xraya02 --privileged \
             --mount "type=bind,src=$PWD,dst=/repo,ro" \
             rill-xray-a02 /sbin/init
-          trap 'docker rm -f xraya02 >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 60); do
             if docker exec xraya02 bash -lc 'test -S /run/systemd/private' 2>/dev/null; then break; fi
             sleep 1
@@ -471,6 +470,9 @@ jobs:
         run: |
           set -euo pipefail
           docker exec -e REPO=/repo xraya02 python3 /repo/qualification/xray-systemd-apply.py
+      - name: Remove the acceptance container
+        if: always()
+        run: docker rm -f xraya02 >/dev/null 2>&1 || true
       - name: Collect diagnostics on failure
         if: failure()
         run: |
