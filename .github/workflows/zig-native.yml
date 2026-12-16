@@ -35,17 +35,18 @@ jobs:
     steps:
       - name: Base packages
         run: |
-          # The Ubuntu security pocket can publish an index before its pool is
-          # complete, so a single apt run may 404 on the base image's python3.12.
-          for attempt in 1 2 3; do
-            apt-get update
-            if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                 -o Acquire::Retries=3 \
+          # The Ubuntu archive/security pockets are occasionally caught mid-sync
+          # ("File has unexpected size"), so every attempt starts from clean lists.
+          export DEBIAN_FRONTEND=noninteractive
+          for attempt in 1 2 3 4; do
+            rm -rf /var/lib/apt/lists/*
+            if apt-get update -o Acquire::Retries=5 &&
+               apt-get install -y --no-install-recommends -o Acquire::Retries=5 \
                  ca-certificates curl xz-utils python3 python3-venv python3-pip git; then
               break
             fi
-            if [ "$attempt" = 3 ]; then exit 1; fi
-            sleep 10
+            if [ "$attempt" = 4 ]; then exit 1; fi
+            sleep 15
           done
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

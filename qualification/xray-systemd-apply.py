@@ -248,20 +248,28 @@ def write_request(directory: Path, host: str, recommendation_id: str) -> dict:
     return request
 
 
-def apply_result(workdir_guess: str | None = None) -> dict:
-    """Return the newest transaction result bundle, if any."""
-    if not TXN_ROOT.is_dir():
-        return {}
-    candidates = [p for p in TXN_ROOT.iterdir() if p.is_dir() and not p.name.startswith(".")]
-    if workdir_guess:
-        candidates = [p for p in candidates if p.name == workdir_guess] or candidates
-    if not candidates:
-        return {}
-    newest = max(candidates, key=lambda p: p.stat().st_mtime)
-    path = newest / "result.json"
-    if not path.is_file():
-        return {}
-    return json.loads(path.read_text())
+LAST_APPLY_EPOCH = 0.0
+
+
+def apply_result() -> dict:
+    """Return the result the shipped oneshot printed for the last start.
+
+    Gate-blocked requests never create a transaction directory, so the
+    authoritative per-run answer is the JSON line the executor writes to the
+    journal.  Receipt durability is asserted separately.
+    """
+    out = run([
+        "journalctl", "-u", APPLY_UNIT, "--since", f"@{int(LAST_APPLY_EPOCH)}",
+        "-o", "cat", "--no-pager",
+    ], timeout=60).stdout
+    for line in reversed(out.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return {}
 
 
 def transaction_state(workdir: Path) -> str:
@@ -279,6 +287,8 @@ def newest_workdir() -> Path | None:
 
 
 def start_apply(blocking: bool = True, timeout: int = 240):
+    global LAST_APPLY_EPOCH
+    LAST_APPLY_EPOCH = time.time() - 2
     args = ["start"]
     if not blocking:
         args.append("--no-block")
@@ -354,6 +364,23 @@ def open_release_capabilities() -> None:
         "Environment=RILL_RELEASE_CAPABILITIES_PATH="
         "/etc/rill-xray-agent/release-capabilities.test.json\n"
     )
+
+
+def break_xray_start(enable: bool) -> None:
+    """Make every start of the real service fail, deterministically.
+
+    `systemctl mask` cannot mask a unit whose file lives in /etc/systemd/system
+    (this host contract installs it there), so the failure is injected with a
+    drop-in that replaces ExecStart.
+    """
+    dropin = Path("/etc/systemd/system/xray.service.d")
+    dropin.mkdir(parents=True, exist_ok=True)
+    path = dropin / "50-qualification-broken-start.conf"
+    if enable:
+        path.write_text("[Service]\nExecStart=\nExecStart=/bin/false\n")
+    elif path.exists():
+        path.unlink()
+    systemctl("daemon-reload", check_rc=True)
 
 
 def slow_restart_dropin(enable: bool) -> None:
@@ -539,7 +566,7 @@ def phase_recovery_failure(committed: bytes) -> None:
     workdir, _ = inject_crash(SECOND_DOMAIN, "rec-a02-crash-0002")
     slow_restart_dropin(False)
 
-    systemctl("mask", XRAY_SERVICE)
+    break_xray_start(True)
     try:
         start_apply(blocking=True)
         state = transaction_state(workdir) if workdir else ""
@@ -557,7 +584,7 @@ def phase_recovery_failure(committed: bytes) -> None:
         check("the refused request did not touch the managed config",
               MANAGED.read_bytes() == committed, sha256_file(MANAGED))
     finally:
-        systemctl("unmask", XRAY_SERVICE)
+        break_xray_start(False)
 
     write_request(Path("route-retry"), SECOND_DOMAIN, "rec-a02-retry-0001")
     start_apply(blocking=True)
