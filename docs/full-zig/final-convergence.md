@@ -150,30 +150,35 @@ sets `enabled: true` after both mains carry the final pair.
 
 1. Agent #33 interlock → `cf60252`; Xray #186 interlock.
 2. Xray #187 host release surface, Pin v2 writer, Host Contract v2 → `a711290`.
-3. Agent #32 (candidate: A01/A02/A03/A04 + anchor + C01).
-4. Xray #189 native payload + Pin v2 + D08 tests.
-5. Interlock switch back to `enabled: true` in both mains after the final pair.
+3. Agent #32 (A01/A02/A03/A04 + anchor + C01) → `51ab696`.
+4. Xray re-pin to `51ab696` (payload bytes unchanged) + Pin v2 + D08 tests → #189.
+5. Agent main commit that sets `enabled: true` after both mains carry the final
+   pair (this ledger commit), then Xray main does the same with its pin.
 
 ## 7. Final evidence
 
 | Gate | Result |
 |---|---|
-| Agent Zig Native (incl. A02 real Xray/systemd) | SUCCESS — run 49884115471 |
-| Agent Source Gates | SUCCESS — run 49884115585 |
-| Agent PID1 Systemd | SUCCESS — run 49884115669 |
+| Agent Zig Native (incl. A02 real Xray/systemd) | SUCCESS — run 49912573455 |
+| Agent Source Gates | SUCCESS — run 49912573675 |
+| Agent PID1 Systemd | SUCCESS — run 49912573524 |
 | Xray Test Install (24 checks incl. rill-qualification, five-mode, install matrix) | SUCCESS — run 49849514310 on the native payload PR |
 
 ## 8. Workflow runs
 
-Green on head `f982213` (`trae/full-zig-convergence`, PR #32). The only commit
-after it edits this ledger and its `PACKAGE_SHA256SUMS` entry; every code and
-payload byte is the one these runs executed.
+Green on head `9e6badd` (PR #32, squash-merged as `51ab696`, so the gate tree is
+the main tree). Only retriggers, the interpreter-free image retry and this
+ledger awaited those results; no product byte changed after the green run.
 
 | Workflow | Run | Jobs |
 |---|---|---|
-| `zig-native.yml` | [49884115471](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49884115471) | 13/13 SUCCESS, incl. `Real Xray + systemd apply/recovery (debian12 PID1)` |
-| `source-gates` | [49884115585](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49884115585) | SUCCESS |
-| `pid1-systemd.yml` | [49884115669](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49884115669) | SUCCESS |
+| `zig-native.yml` | [49912573455](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49912573455) | 12/12 SUCCESS, incl. `Real Xray + systemd apply/recovery (debian12 PID1)` |
+| `source-gates` | [49912573675](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49912573675) | SUCCESS |
+| `pid1-systemd.yml` | [49912573524](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49912573524) | SUCCESS |
+
+The first fully green attempt of the same code was 49884115471 (13/13), taken
+before the ledger-only commit; two later attempts failed on the Docker Hub token
+endpoint (429/401) before any product check ran.
 
 A02 output on that run: real Xray 26.11.9 under systemd PID1, apply commit with a
 real restart and loopback SOCKS data-plane proof, SIGKILL mid-apply followed by a
