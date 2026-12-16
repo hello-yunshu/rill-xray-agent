@@ -3,31 +3,51 @@ const std = @import("std");
 const lib = @import("lib.zig");
 const util = lib.util;
 const apply_mod = lib.apply;
+const build_options = @import("build_options");
 
 fn usage() void {
     std.debug.print(
         \\usage: rill-xray-agent-apply --state-root DIR --txn-root DIR
         \\  [--spool-dir DIR] [--managed-config PATH] [--release-capabilities PATH]
         \\  [--root-dir DIR] [--projection PATH] [--generation PATH]
+        \\  [--rill-config PATH] [--xray-bin PATH] [--xray-service xray]
         \\  [--producer-uid UID ...]
         \\
     , .{});
 }
 
-/// The managed Xray config path is a host contract owned by
-/// python/rill_xray_agent/route_executor.py (the single live truth). The
-/// native build never compiles that path in: the package-wide identity gate
-/// forbids the host identity token inside ELF payloads outside the
-/// integration tree, and the native executor performs no host mutation yet
-/// (every gate ends in `native_executor_unavailable`). Production supplies
-/// the path explicitly with RILL_MANAGED_CONFIG or --managed-config, so the
-/// binary stays identity-clean and fails closed when neither is provided.
+/// Host deployment supplies the managed path through the existing environment
+/// or --managed-config.  Empty remains fail-closed; no request can choose it.
 fn managedConfigFromEnv() []const u8 {
     return util.getenv("RILL_MANAGED_CONFIG") orelse "";
 }
 
+fn rillConfigFromEnv() []const u8 {
+    return util.getenv("RILL_XRAY_AGENT_RUNTIME_CONFIG") orelse apply_mod.DEFAULT_RILL_CONFIG_PATH;
+}
+
+const TestProcess = struct {
+    fn xrayTest(_: ?*anyopaque, io: std.Io, xray_bin: []const u8, path: []const u8) bool {
+        return lib.process_util.xrayTest(std.heap.page_allocator, io, xray_bin, path);
+    }
+
+    fn restart(_: ?*anyopaque, io: std.Io, _: []const u8) bool {
+        // The isolated test service binary is supplied as xray_bin.  Its
+        // "restart" mode performs the fixture's live convergence action.
+        const result = lib.process_util.run(std.heap.page_allocator, io, &.{ xrayBinForTest(), "restart" }, 30 * std.time.ns_per_s) catch return false;
+        return result.exit_code == 0 and !result.timed_out;
+    }
+};
+
+var test_xray_bin: []const u8 = "";
+fn xrayBinForTest() []const u8 {
+    return test_xray_bin;
+}
+
 pub fn main(init: std.process.Init) !void {
-    const alloc = init.gpa;
+    // Permanent process storage is reclaimed by Init.arena at exit.  Apply is
+    // a one-shot and its returned JSON must survive Exec.deinit until emit.
+    const alloc = init.arena.allocator();
     util.setEnviron(init.minimal.environ);
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var cfg = apply_mod.Config{
@@ -39,9 +59,12 @@ pub fn main(init: std.process.Init) !void {
         .root_dir = lib.policy.DEFAULT_ROOT_DIR,
         .root_policy_projection_path = lib.policy.DEFAULT_PROJECTION_PATH,
         .generation_path = "/var/lib/rill-xray-agent-root/generation",
-        .xray_bin = "/usr/local/bin/xray",
+        .xray_bin = util.getenv("RILL_XRAY_BIN") orelse "/usr/local/bin/xray",
+        .rill_config_path = rillConfigFromEnv(),
+        .xray_service = util.getenv("RILL_XRAY_SERVICE") orelse "xray",
         .allowed_producer_uids = &.{},
         .euid = std.os.linux.geteuid(),
+        .process = .{ .io = init.io },
     };
     var uids = std.array_list.Managed(u32).init(alloc);
     var i: usize = 1;
@@ -51,7 +74,7 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) return error.BadUsage;
             cfg.state_root = args[i];
-        } else if (util.eql(k, "--txn-root")) {
+        } else if (util.eql(k, "--txn-root") or util.eql(k, "--transaction-root")) {
             i += 1;
             if (i >= args.len) return error.BadUsage;
             cfg.txn_root = args[i];
@@ -79,6 +102,19 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
             if (i >= args.len) return error.BadUsage;
             cfg.generation_path = args[i];
+        } else if (util.eql(k, "--rill-config")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            cfg.rill_config_path = args[i];
+        } else if (util.eql(k, "--xray-bin")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            cfg.xray_bin = args[i];
+        } else if (util.eql(k, "--xray-service")) {
+            i += 1;
+            if (i >= args.len) return error.BadUsage;
+            if (!util.eql(args[i], "xray")) return error.BadUsage;
+            cfg.xray_service = args[i];
         } else if (util.eql(k, "--producer-uid")) {
             i += 1;
             if (i >= args.len) return error.BadUsage;
@@ -88,29 +124,26 @@ pub fn main(init: std.process.Init) !void {
             return error.BadUsage;
         }
     }
-    // The native executor does not implement host mutation yet: it validates
-    // and quarantines. It MUST NOT be installed as the production
-    // rill-xray-agent-apply.service (that is the Python route_executor, which
-    // performs the real RootTransaction apply). Without an explicit
-    // experimental opt-in this binary refuses to run at all and leaves the
-    // spool claim untouched for the production executor.
-    if (!experimentalAllowed()) {
-        var o = util.objAlloc(alloc);
-        try util.putInt(&o, "schemaVersion", 1);
-        try util.putStr(&o, "status", "not-a-production-executor");
-        try util.put(&o, "recommendationId", .null);
-        try util.put(&o, "configurationGeneration", .null);
-        try util.put(&o, "planSha256", .null);
-        try util.put(&o, "sourceConfigSha256", .null);
-        var b = util.arrAlloc(alloc);
-        try util.append(&b, .{ .string = "native_executor_experimental" });
-        try util.put(&o, "blockedBy", b);
-        try util.putInt(&o, "committedAtEpochSeconds", util.nowSeconds());
-        try emit(alloc, o);
-        std.process.exit(78); // EX_CONFIG
-    }
     try uids.append(cfg.euid);
+    // The unprivileged Runtime is the legitimate producer in production. UID
+    // 0 is always present for root-generated fixtures; explicit test UIDs are
+    // additive and never replace this fixed system identity.
+    if (std.os.linux.getuid() == 0) {
+        if (std.process.getUserInfo(init.io, "rill-xray-agent")) |info| {
+            try uids.append(info.uid);
+        } else |_| {}
+    }
     cfg.allowed_producer_uids = uids.items;
+
+    if (build_options.apply_test_hooks and util.eql(util.getenv("RILL_APPLY_TEST_PROCESS") orelse "", "1")) {
+        test_xray_bin = cfg.xray_bin;
+        cfg.process = .{
+            .io = init.io,
+            .xray_test = TestProcess.xrayTest,
+            .restart = TestProcess.restart,
+        };
+    }
+
     const result = apply_mod.run(alloc, cfg) catch |err| {
         var o = util.objAlloc(alloc);
         try util.putInt(&o, "schemaVersion", 1);
@@ -120,7 +153,11 @@ pub fn main(init: std.process.Init) !void {
         try util.put(&o, "planSha256", .null);
         try util.put(&o, "sourceConfigSha256", .null);
         var b = util.arrAlloc(alloc);
-        try util.append(&b, .{ .string = @errorName(err) });
+        // Keep the Python executor's stable human-readable rejection reasons
+        // for the root-transaction error domain. Callers match on these (and
+        // operators see them); @errorName remains available in diagnostics.
+        const reason = transactionErrorReason(err);
+        try util.append(&b, .{ .string = reason });
         try util.put(&o, "blockedBy", b);
         try util.putInt(&o, "committedAtEpochSeconds", util.nowSeconds());
         try emit(alloc, o);
@@ -129,9 +166,18 @@ pub fn main(init: std.process.Init) !void {
     try emit(alloc, result);
 }
 
-fn experimentalAllowed() bool {
-    const v = util.getenv("RILL_NATIVE_APPLY_EXPERIMENTAL") orelse return false;
-    return util.eql(v, "1");
+fn transactionErrorReason(err: anyerror) []const u8 {
+    return switch (err) {
+        error.InvalidDecisionId => "invalid recommendationId",
+        error.GenerationMismatch => "generation mismatch",
+        error.PreVerifyFailed => "candidate pre-validation failed",
+        error.RestartFailed => "live restart failed",
+        error.VerifyFailed => "verify failed",
+        error.RollbackUnverified => "rollback unverified; recovery will retry",
+        error.RestoreFailed => "restore verification failed",
+        error.CommitDigestMismatch, error.InvalidBundle => "commit digest",
+        else => @errorName(err),
+    };
 }
 
 fn emit(alloc: std.mem.Allocator, v: util.Value) !void {

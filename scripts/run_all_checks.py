@@ -14,6 +14,30 @@ ENV = dict(os.environ)
 ENV["PYTHONDONTWRITEBYTECODE"] = "1"
 ENV["PYTHONHASHSEED"] = "0"
 ENV["PYTHONPATH"] = str(ROOT / "python") + ((":" + ENV["PYTHONPATH"]) if ENV.get("PYTHONPATH") else "")
+# Behavioral tests that used to execute the Python observer now drive the
+# native entrypoint. CI builds zig-out before invoking this suite; local runs
+# may point RXA_OBSERVER_NATIVE at an equivalent binary.
+def native_test_binary(name: str) -> Path | None:
+    """Prefer a fresh local build; on x86_64 Linux fall back to the committed
+    static production payload so source-gate consumers do not need Zig just
+    to execute the native behavior suite. Nothing is skipped if absent."""
+    local = ROOT / "zig" / "zig-out" / "bin" / name
+    if local.is_file():
+        return local
+    if sys.platform.startswith("linux") and os.uname().machine in {"x86_64", "amd64"}:
+        shipped = (ROOT / "integrations/xray_bash_onekey/assets/zig/"
+                   "x86_64-linux-musl/bin" / name)
+        if shipped.is_file():
+            return shipped
+    return None
+
+
+_native_manage = native_test_binary("rill-xray-agent-manage")
+if _native_manage is not None and not ENV.get("RILL_XRAY_AGENT_MANAGE"):
+    ENV["RILL_XRAY_AGENT_MANAGE"] = str(_native_manage)
+_native_observer = native_test_binary("rill-xray-agent-observer")
+if _native_observer is not None and not ENV.get("RXA_OBSERVER_NATIVE"):
+    ENV["RXA_OBSERVER_NATIVE"] = str(_native_observer)
 
 commands = [
     ([sys.executable, "scripts/validate_schemas.py"], 30),

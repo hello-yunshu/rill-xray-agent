@@ -40,12 +40,11 @@ pub fn main(init: std.process.Init) !void {
     }
     const elapsed_ns = timer.read();
     const head = try log.verify();
-    const out = try std.fmt.allocPrint(alloc,
-        "{{\"appended\":{d},\"elapsedMs\":{d},\"sequence\":{d},\"headHash\":\"{s}\"}}\n", .{
-            count,
-            @divTrunc(elapsed_ns, std.time.ns_per_ms),
-            head.sequence,
-            &head.hash,
-        });
+    const out = try std.fmt.allocPrint(alloc, "{{\"appended\":{d},\"elapsedMs\":{d},\"sequence\":{d},\"headHash\":\"{s}\"}}\n", .{
+        count,
+        @divTrunc(elapsed_ns, std.time.ns_per_ms),
+        head.sequence,
+        &head.hash,
+    });
     try std.io.getStdOut().writeAll(out);
 }

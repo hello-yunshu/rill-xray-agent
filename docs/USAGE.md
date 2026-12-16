@@ -110,8 +110,14 @@ observation snapshot.
 
 - Real bare-metal / VM qualification: **NOT RUN**. Docker-only qualification
   was completed; no real-host claim is made.
-- Native Rust runtime is experimental and unsupported
-  (`nativeRuntimeSupported=false`); the supported runtime is Portable Python.
+- The production runtime and all operator/root entrypoints are static Zig
+  binaries (`nativeRuntimeSupported=true`, `supportedRuntime=static-zig`).
+  Python remains only a test/reference/build dependency and is absent from the
+  installed payload; Zig is needed only when building from source.
+- Bootstrap requires an externally pinned native helper
+  (`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`, or an
+  independently pre-verified `RILL_XRAY_AGENT_INSTALL_HELPER`). Supplying only
+  the bundle SHA fails closed until the downstream pin supplies the helper.
 - Public prompt orphan objects in upstream history are a known governance
   item (deferred by owner policy, not resolved).
 - The agent never executes mode changes or Xray lifecycle actions beyond the

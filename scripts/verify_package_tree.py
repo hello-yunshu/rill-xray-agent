@@ -26,7 +26,9 @@ for rel in required:
         errors.append(f"missing/unsafe {rel}")
 for path in root.rglob("*"):
     rel = path.relative_to(root)
-    if rel.parts and rel.parts[0] == ".git":
+    if rel.parts and (rel.parts[0] == ".git" or rel.parts[0] == ".worktrees"):
+        continue
+    if rel.parts and rel.parts[0] in {"zig"} and any(p in {".zig-cache", "zig-out"} for p in rel.parts):
         continue
     if path.is_symlink():
         errors.append(f"symlink forbidden: {rel}")

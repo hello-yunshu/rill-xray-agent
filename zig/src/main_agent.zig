@@ -7,10 +7,10 @@ const ipc = lib.ipc;
 const auth = lib.auth;
 
 const ALLOWED = [_][]const u8{
-    "health",      "metrics",     "mode",        "config",       "register",
-    "rootResult",  "feedback",    "inspect",     "snapshot",     "routeStatus",
-    "routeStage",  "routePlan",   "routeApprove", "routeReject", "routeHistory",
-    "autoStatus",  "autoConfirm", "rillmlStatus",
+    "health",     "metrics",     "mode",         "config",      "register",
+    "rootResult", "feedback",    "inspect",      "snapshot",    "routeStatus",
+    "routeStage", "routePlan",   "routeApprove", "routeReject", "routeHistory",
+    "autoStatus", "autoConfirm", "rillmlStatus",
 };
 const ROOT_ONLY = [_][]const u8{"mode"};
 

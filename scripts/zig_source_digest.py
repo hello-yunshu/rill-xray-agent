@@ -26,7 +26,7 @@ SOURCE_PATHS = ("zig/build.zig", "zig/src/")
 
 def source_files() -> list[str]:
     listing = subprocess.run(
-        ["git", "ls-files", "-z", "--", "zig"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "zig"],
         cwd=ROOT,
         check=True,
         capture_output=True,

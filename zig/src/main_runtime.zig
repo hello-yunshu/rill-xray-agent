@@ -177,21 +177,7 @@ pub fn main(init: std.process.Init) !void {
                 return argv[idx.*];
             }
         }.v;
-        if (util.eql(k, "--state-root")) cfg.state_root = try need(args, &i)
-        else if (util.eql(k, "--txn-root")) cfg.txn_root = try need(args, &i)
-        else if (util.eql(k, "--socket")) cfg.socket_path = try need(args, &i)
-        else if (util.eql(k, "--max-concurrency")) cfg.max_concurrency = try std.fmt.parseInt(u64, try need(args, &i), 10)
-        else if (util.eql(k, "--max-completed")) cfg.max_completed = try std.fmt.parseInt(i64, try need(args, &i), 10)
-        else if (util.eql(k, "--max-pending")) cfg.max_pending = try std.fmt.parseInt(i64, try need(args, &i), 10)
-        else if (util.eql(k, "--ledger-max-entries")) cfg.ledger_max_entries = try std.fmt.parseInt(i64, try need(args, &i), 10)
-        else if (util.eql(k, "--ledger-max-bytes")) cfg.ledger_max_bytes = try std.fmt.parseInt(i64, try need(args, &i), 10)
-        else if (util.eql(k, "--replay-protection-seconds")) cfg.replay_protection_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10)
-        else if (util.eql(k, "--default-uid")) cfg.default_uid = try std.fmt.parseInt(u32, try need(args, &i), 10)
-        else if (util.eql(k, "--allowed-uid")) try allowed.append(try std.fmt.parseInt(u32, try need(args, &i), 10))
-        else if (util.eql(k, "--operator-user") or util.eql(k, "--authorized-operator")) try operators.append(try need(args, &i))
-        else if (util.eql(k, "--service-user")) service_user = try need(args, &i)
-        else if (util.eql(k, "--strict-allowlist")) strict_allowlist = true
-        else if (util.eql(k, "--allow-open")) {
+        if (util.eql(k, "--state-root")) cfg.state_root = try need(args, &i) else if (util.eql(k, "--txn-root")) cfg.txn_root = try need(args, &i) else if (util.eql(k, "--socket")) cfg.socket_path = try need(args, &i) else if (util.eql(k, "--max-concurrency")) cfg.max_concurrency = try std.fmt.parseInt(u64, try need(args, &i), 10) else if (util.eql(k, "--max-completed")) cfg.max_completed = try std.fmt.parseInt(i64, try need(args, &i), 10) else if (util.eql(k, "--max-pending")) cfg.max_pending = try std.fmt.parseInt(i64, try need(args, &i), 10) else if (util.eql(k, "--ledger-max-entries")) cfg.ledger_max_entries = try std.fmt.parseInt(i64, try need(args, &i), 10) else if (util.eql(k, "--ledger-max-bytes")) cfg.ledger_max_bytes = try std.fmt.parseInt(i64, try need(args, &i), 10) else if (util.eql(k, "--replay-protection-seconds")) cfg.replay_protection_seconds = try std.fmt.parseInt(i64, try need(args, &i), 10) else if (util.eql(k, "--default-uid")) cfg.default_uid = try std.fmt.parseInt(u32, try need(args, &i), 10) else if (util.eql(k, "--allowed-uid")) try allowed.append(try std.fmt.parseInt(u32, try need(args, &i), 10)) else if (util.eql(k, "--operator-user") or util.eql(k, "--authorized-operator")) try operators.append(try need(args, &i)) else if (util.eql(k, "--service-user")) service_user = try need(args, &i) else if (util.eql(k, "--strict-allowlist")) strict_allowlist = true else if (util.eql(k, "--allow-open")) {
             // Never a production fix for a broken allowlist: an explicit
             // test-mode environment is required, otherwise the daemon refuses
             // to start rather than silently serving every local user.
@@ -200,17 +186,7 @@ pub fn main(init: std.process.Init) !void {
                 return error.BadUsage;
             }
             cfg.allow_open = true;
-        }
-        else if (util.eql(k, "--observation-path")) cfg.observation_path = try need(args, &i)
-        else if (util.eql(k, "--timeline-dir")) cfg.timeline_dir = try need(args, &i)
-        else if (util.eql(k, "--topology-path")) cfg.topology_path = try need(args, &i)
-        else if (util.eql(k, "--release-capabilities")) cfg.release_capabilities_path = try need(args, &i)
-        else if (util.eql(k, "--auto-policy-path")) cfg.auto_policy_path = try need(args, &i)
-        else if (util.eql(k, "--route-history-path")) cfg.route_history_path = try need(args, &i)
-        else if (util.eql(k, "--apply-spool-dir")) cfg.apply_spool_dir = try need(args, &i)
-        else if (util.eql(k, "--root-policy-projection")) cfg.root_policy_projection_path = try need(args, &i)
-        else if (util.eql(k, "--rillml-root")) cfg.rillml_root = try need(args, &i)
-        else {
+        } else if (util.eql(k, "--observation-path")) cfg.observation_path = try need(args, &i) else if (util.eql(k, "--timeline-dir")) cfg.timeline_dir = try need(args, &i) else if (util.eql(k, "--topology-path")) cfg.topology_path = try need(args, &i) else if (util.eql(k, "--release-capabilities")) cfg.release_capabilities_path = try need(args, &i) else if (util.eql(k, "--auto-policy-path")) cfg.auto_policy_path = try need(args, &i) else if (util.eql(k, "--route-history-path")) cfg.route_history_path = try need(args, &i) else if (util.eql(k, "--apply-spool-dir")) cfg.apply_spool_dir = try need(args, &i) else if (util.eql(k, "--root-policy-projection")) cfg.root_policy_projection_path = try need(args, &i) else if (util.eql(k, "--rillml-root")) cfg.rillml_root = try need(args, &i) else {
             usage();
             return error.BadUsage;
         }

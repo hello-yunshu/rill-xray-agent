@@ -12,13 +12,19 @@ repository_files = integration / "repository_files"
 anchor = json.loads((integration / "UPSTREAM_ANCHOR.json").read_text())
 assert len(anchor["reviewedCommit"]) == 40
 assert re.fullmatch(r"[0-9a-f]{64}", anchor["hostContractDigest"])
-assert anchor["hostContractSchema"] == 1
+# The anchor may describe Host Contract v1 (integration surface only) or v2
+# (integration + release surface).  The semantic version must agree with it.
+assert anchor["hostContractSchema"] in (1, 2), anchor
+assert anchor.get("hostContractSemanticVersion", anchor["hostContractSchema"]) == anchor["hostContractSchema"]
+provenance = json.loads((root / "PROVENANCE/upstream.json").read_text())
+assert provenance["xray"]["hostContractDigest"] == anchor["hostContractDigest"]
+assert provenance["xray"].get("hostContractSchema", 1) == anchor["hostContractSchema"]
 required = [
     "repository_files/scripts/rill_xray_agent_manager.sh",
     "repository_files/scripts/rill_xray_agent_install.sh",
     "repository_files/scripts/rill_xray_agent_verify.sh",
     "repository_files/scripts/rill_xray_agent_uninstall.sh",
-    "repository_files/scripts/rill_xray_agent_observe.py",
+    "repository_files/systemd/rill-xray-agent-xray-observe.service",
     "repository_files/systemd/rill-xray-agent-runtime.service",
     "assets/rill-xray-agent-xray-bundle.tar.gz",
     "tools/apply_to_repo.py",
@@ -38,13 +44,18 @@ with tarfile.open(bundle_path, "r:gz") as archive:
 
 source_py = root / "python/rill_xray_agent"
 payload_py = repository_files / "rill_payload/python/rill_xray_agent"
-source_files = {p.name: p.read_bytes() for p in source_py.glob("*.py") if p.name.endswith(".py")}
-for name, blob in source_files.items():
-    payload_file = payload_py / name
-    assert payload_file.is_file(), f"payload missing {name}"
-    assert payload_file.read_bytes() == blob, f"payload drift: {name}"
-for p in payload_py.glob("*.py"):
-    assert p.name in source_files, f"stale payload file {p.name}"
+assert not payload_py.exists(), "retired Python implementation leaked into canonical payload"
+assert not (repository_files / "scripts/rill_xray_agent_observe.py").exists()
+payload_bin = repository_files / "rill_payload/bin"
+assert not payload_bin.exists() or not any(payload_bin.iterdir()), \
+    "rill_payload/bin must be empty: native entrypoints ship per-architecture under assets/zig"
+source_bin = root / "bin"
+for launcher in source_bin.glob("rill-xray-agent*"):
+    text = launcher.read_text(errors="replace")
+    assert not re.search(r"python3|sys\.path|from rill_xray_agent", text), \
+        f"Python launcher leaked back: {launcher}"
+    assert "zig-out" in text or "RILL_XRAY_AGENT_NATIVE_" in text, \
+        f"source entrypoint does not forward to a native binary: {launcher}"
 
 config_src = root / "config/default.json"
 config_dst = repository_files / "rill_payload/config/default.json"
@@ -82,12 +93,17 @@ for top in ("rill_payload", "scripts", "systemd"):
     missing = expected - names
     assert not missing, f"bundle missing {sorted(missing)[:5]}"
 
-# The distribution must be self-sufficient: the default Zig implementation is
-# installed from the bundle's whitelisted per-architecture payload, never from
-# an external mount. Research binaries (native apply) must not ship.
-native_entries = (
+# The distribution is self-sufficient: every production entrypoint is a
+# prebuilt static native binary in the exact per-architecture allowlist.
+native_entries = canonical_native_entries = (
+    "rill-xray-agent",
     "rill-xray-agent-agent",
+    "rill-xray-agent-apply",
     "rill-xray-agent-auto-evaluate",
+    "rill-xray-agent-install",
+    "rill-xray-agent-manage",
+    "rill-xray-agent-observer",
+    "rill-xray-agent-rillml",
     "rill-xray-agent-root-policy",
     "rill-xray-agent-runtime",
 )
@@ -98,7 +114,9 @@ for triple in ("x86_64-linux-musl", "aarch64-linux-musl", "arm-linux-musleabihf"
     expected_native.add(f"assets/zig/{triple}/SHA256SUMS")
     expected_native |= {f"assets/zig/{triple}/bin/{name}" for name in native_entries}
 assert native_names == expected_native, sorted(native_names ^ expected_native)[:10]
-assert not any("assets/zig/" in name and "/bin/rill-xray-agent-apply" in name for name in names)
+assert not any(name.endswith("-auditbench") for name in names)
+assert not any(name.startswith("rill_payload/python/") for name in names)
+assert not any(name.endswith("rill_xray_agent_observe.py") for name in names)
 assert not any(".zig-cache" in name or "zig-out" in name for name in names)
 
 print(f"xray integration passed ({len(required)} required paths; "

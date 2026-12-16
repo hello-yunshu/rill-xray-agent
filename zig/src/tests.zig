@@ -6,6 +6,7 @@ pub const audit = lib.audit;
 
 test {
     _ = lib;
+    _ = @import("backup.zig");
 }
 
 test "canonical json matches python ordering and separators" {
@@ -72,6 +73,38 @@ test "runtime executes two mutations in separate connection arenas" {
         const out = try svc.handle(&arena, e.value, 1000);
         try std.testing.expectEqual(true, util.getBool(out, "ok") orelse false);
     }
+}
+
+test "health scan owns state names after their JSON documents are freed" {
+    // Regression: scanTransactions previously retained `parsed.value` strings
+    // after parsed.deinit(), then inserted them into ObjectMap without copying.
+    // A non-empty transaction tree caused use-after-free at startup/health.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var tmp = util.TestTmp.init("health-txn-lifetime") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const txn = std.fmt.allocPrint(alloc, "{s}/tx", .{tmp.pathBuf()}) catch return error.OutOfMemory;
+    fsutil.mkdirp(txn) catch return error.SkipZigTest;
+    for ([_][]const u8{ "applied", "rollbackUnverified", "committed" }) |state| {
+        const dir = std.fmt.allocPrint(alloc, "{s}/{s}-dir", .{ txn, state }) catch return error.OutOfMemory;
+        fsutil.mkdirp(dir) catch return error.SkipZigTest;
+        const path = std.fmt.allocPrint(alloc, "{s}/state.json", .{dir}) catch return error.OutOfMemory;
+        const body = std.fmt.allocPrint(alloc, "{{\"schemaVersion\":1,\"state\":\"{s}\"}}\n", .{state}) catch return error.OutOfMemory;
+        fsutil.writeAtomic(path, body, 0o600) catch return error.SkipZigTest;
+    }
+    const scan = try lib.health.scanTransactions(alloc, txn, null);
+    // All result/key allocations live in the arena. The critical assertion is
+    // that all three names remain readable and the
+    // counts are correct after each source document was deinitialized.
+    const total = util.getInt(scan, "total") orelse 0;
+    const incomplete = util.getInt(scan, "incomplete") orelse 0;
+    try std.testing.expectEqual(@as(i64, 3), total);
+    try std.testing.expectEqual(@as(i64, 2), incomplete); // applied + rollbackUnverified
+    const states = util.get(scan, "states") orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(?i64, 1), util.getInt(states, "applied"));
+    try std.testing.expectEqual(@as(?i64, 1), util.getInt(states, "rollbackUnverified"));
+    try std.testing.expectEqual(@as(?i64, 1), util.getInt(states, "committed"));
 }
 
 test "pending registry admits bounded identities instead of silently evicting" {

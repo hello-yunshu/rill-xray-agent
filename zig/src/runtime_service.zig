@@ -19,10 +19,10 @@ const rillml = @import("rillml.zig");
 pub const Allocator = std.mem.Allocator;
 
 pub const ALLOWED_METHODS = [_][]const u8{
-    "health",         "metrics",     "mode",       "config",      "register",
-    "rootResult",     "feedback",    "inspect",    "snapshot",    "timeline",
-    "diagnose",       "routeStatus", "routeStage", "routePlan",   "routeApprove",
-    "routeReject",    "routeHistory", "autoStatus", "autoConfirm", "autoProduce",
+    "health",       "metrics",      "mode",       "config",      "register",
+    "rootResult",   "feedback",     "inspect",    "snapshot",    "timeline",
+    "diagnose",     "routeStatus",  "routeStage", "routePlan",   "routeApprove",
+    "routeReject",  "routeHistory", "autoStatus", "autoConfirm", "autoProduce",
     "rillmlStatus",
 };
 pub const ACCESS_LOG_BYTES: u64 = 8 * 1024 * 1024;
@@ -155,11 +155,14 @@ pub const RuntimeService = struct {
         if (cfg.default_uid) |u| try allowed_list.append(u);
         const acl = ipc.AccessControl.init(if (cfg.allow_open) null else try allowed_list.toOwnedSlice());
 
+        // An unreadable root transaction tree is NOT an empty tree. The
+        // unprivileged Runtime must fail closed at startup if it cannot even
+        // classify privileged host recovery state.
         const tx_scan = health_mod.scanTransactions(alloc, cfg.txn_root, null) catch null;
-        var recovery_required = false;
-        if (tx_scan) |t| {
-            recovery_required = (util.getInt(t, "incomplete") orelse 0) != 0 or (util.getInt(t, "unsafe") orelse 0) != 0;
-        }
+        const recovery_required = if (tx_scan) |t|
+            (util.getInt(t, "incomplete") orelse 0) != 0 or (util.getInt(t, "unsafe") orelse 0) != 0
+        else
+            true;
         const queue = try alloc.create(ipc.BoundedQueue);
         queue.* = ipc.BoundedQueue.init(cfg.max_concurrency);
 
@@ -1247,6 +1250,13 @@ pub const RuntimeService = struct {
     // -------------------------------------------------------------- health
 
     fn healthStatus(self: *RuntimeService) !util.Value {
+        // Recovery is dynamic: a root oneshot may finish or reconcile a
+        // transaction while this long-lived Runtime stays running.
+        const tx_now = health_mod.scanTransactions(self.reqAlloc(), self.cfg.txn_root, null) catch null;
+        self.recovery_required = if (tx_now) |t|
+            (util.getInt(t, "incomplete") orelse 0) != 0 or (util.getInt(t, "unsafe") orelse 0) != 0
+        else
+            true;
         var h = health_mod.health(self.reqAlloc(), self.cfg.state_root, self.cfg.txn_root, self.audit, &self.ops, self.delivery_file) catch blk: {
             var o = util.objAlloc(self.reqAlloc());
             try util.putStr(&o, "status", "recovery-required");
@@ -1452,7 +1462,7 @@ pub const RuntimeService = struct {
         var o = util.objAlloc(self.reqAlloc());
         try util.putInt(&o, "schemaVersion", 1);
         try util.put(&o, "nativeRuntime", native);
-        try util.putStr(&o, "fallback", "portable-python");
+        try util.put(&o, "fallback", .null);
         return o;
     }
 
@@ -1494,7 +1504,6 @@ pub const RuntimeService = struct {
         f.writeAll(data) catch return;
         f.sync() catch {};
     }
-
 };
 
 fn inList(list: []const []const u8, value: []const u8) bool {

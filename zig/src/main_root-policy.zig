@@ -47,7 +47,7 @@ fn usage() void {
 }
 
 pub fn main(init: std.process.Init) !void {
-    const alloc = init.gpa;
+    const alloc = init.arena.allocator();
     util.setEnviron(init.minimal.environ);
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     var root_dir: []const u8 = policy.DEFAULT_ROOT_DIR;

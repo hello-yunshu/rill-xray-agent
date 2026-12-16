@@ -15,8 +15,10 @@ mode management, safe reinstall, rollback and uninstall.
 
 ## What is supported
 
-- Portable Python Runtime (supported). Native Rust remains experimental /
-  unsupported.
+- Static Zig production implementation: Runtime, Agent, CLI, Auto Evaluate,
+  Root Policy, Observer, Apply, RillML consumer, Manager/Verify helpers and
+  install-time payload verification. End users do not need Python or Zig;
+  Python remains a build/test-only reference and is not shipped.
 - Safe risk posture: observe-only by default; Doctor is advisory only
   (`canApply=false`).
 - Debian 12 and Ubuntu 24.04, systemd PID 1 (qualified in Docker).
@@ -26,7 +28,10 @@ mode management, safe reinstall, rollback and uninstall.
 ## What is NOT supported / not claimed
 
 - Real bare-metal / VM qualification: **NOT RUN** (Docker-only policy).
-- Native Rust runtime: **not a supported runtime**.
+- Rust runtime: **not a supported runtime**.
+- `--impl python` / `RILL_AGENT_IMPL=python`: **removed** (installer exits 64,
+  CLI exits 2). Roll back with the previous immutable bundle; configuration
+  and state are preserved.
 - Autonomous execution: Route Assist, bounded auto and execution remain **off**.
 
 ## Upgrade

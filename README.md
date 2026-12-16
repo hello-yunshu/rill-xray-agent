@@ -26,7 +26,7 @@ RillML Xray Agent（简称 Rill Xray Agent）是一个面向 Xray 管理脚本�
 | `rill-xray-agent-runtime` | 拥有本地状态、审计链与决策生命周期 |
 | `rill-xray-agent-agent` | 通过受限 Unix socket 暴露方法集 |
 | Xray 适配器 | 仅输出哈希、大小、校验返回码与服务状态 |
-| Python CLI | 提供 `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` 命令 |
+| 原生 Zig CLI | 提供 `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` 等命令，并承载 RillML 生命周期 |
 
 ## 快速开始
 
@@ -59,7 +59,9 @@ rill-xray-agent mode observe-only
 
 **RillML Xray Agent 0.1.0**（stable）。
 
-- Portable Python Runtime 为受支持运行时；Native Rust 为实验性、不受支持（`nativeRuntimeSupported=false`）。
+- 正式 Runtime、CLI、Agent、Root Policy、Observer、Apply、Manager/Verify 与安装校验均为静态 Zig 原生实现；最终用户无需安装 Python 或 Zig。`python/` 与 `tests/` 仅作为测试参考和构建期工具，不进入正式载荷。
+- 安装/升级使用随 Bundle 提供的三架构预编译入口；首次信任锚由外部不可变 Release checksum/pin 提供（`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`），不使用 Bundle 内自证摘要。
+- `--impl python` / `RILL_AGENT_IMPL=python` 已明确拒绝（退出码 64/CLI 2）；回退请使用上一不可变 Bundle。
 - 默认 `observe-only`；Route Assist OFF；bounded auto OFF；本地运行（local-only）。
 - Docker 环境资格已完成（fresh 20/20、Debian 12 / Ubuntu 24.04 systemd PID1、five-mode、deterministic A/B、bootstrap delivery）。
 - 真实 bare-metal / VM 资格：**NOT RUN**（按 owner 发布政策推迟，未声称 PASS）。

@@ -3,7 +3,12 @@ set -euo pipefail
 bash -n scripts/rill_xray_agent_manager.sh
 bash -n scripts/rill_xray_agent_install.sh
 bash -n scripts/rill_xray_agent_uninstall.sh
-python3 -m py_compile scripts/rill_xray_agent_observe.py
+bash -n scripts/rill_xray_agent_bootstrap.sh
+# FZ-02: the observer is a static native entrypoint. There is no Python source
+# to compile; assert the shipped unit really launches that entrypoint and the
+# retired Python observer is absent from the canonical host tree.
+! test -e scripts/rill_xray_agent_observe.py
+grep -Fq 'ExecStart=/opt/rill-xray-agent/bin/rill-xray-agent-observer' systemd/rill-xray-agent-xray-observe.service
 bash -n install.sh
 grep -q 'menu_item 9 "Rill Xray Agent"' install.sh
 grep -q -- '--rill-agent-status' install.sh
@@ -18,21 +23,17 @@ grep -q 'rxa_candidate_guard()' scripts/rill_xray_agent_manager.sh
 grep -q 'rxa_observe_fresh' scripts/rill_xray_agent_manager.sh
 grep -q 'rxa_verify_runtime_mode' scripts/rill_xray_agent_manager.sh
 grep -Fq 'rxa_runtime mode "$old"' scripts/rill_xray_agent_manager.sh
-# P0-7: observation reads the real host Xray configuration.
-grep -Fq 'RILL_XRAY_HOST_ROOT", "/etc/idleleo' scripts/rill_xray_agent_observe.py
+# P0-7: observation reads the real host Xray configuration. The collector
+# implementation is covered by the Agent native observer tests; here the host
+# contract (root prefix, path trigger, read-only runtime view) is asserted.
 grep -Fq 'PathChanged=/etc/idleleo/conf/xray/config.json' systemd/rill-xray-agent-xray-observe.path
 grep -Fq 'Environment=RILL_XRAY_HOST_ROOT=/etc/idleleo' systemd/rill-xray-agent-xray-observe.service
-# P0-4: root observer emits the safe route-topology projection; the Runtime
-# only consumes the projection (READ-ONLY), never the raw Xray config.
-grep -Fq 'ROUTE_TOPOLOGY' scripts/rill_xray_agent_observe.py
-grep -Fq 'route-topology.json' scripts/rill_xray_agent_observe.py
-grep -Fq 'RouteTopologyProjection' scripts/rill_xray_agent_observe.py
-grep -Fq 'topology_path' rill_payload/python/rill_xray_agent/runtime_service.py
-grep -Fq 'DEFAULT_TOPOLOGY_PATH' rill_payload/python/rill_xray_agent/runtime_service.py
+# P0-4: the safe route-topology projection is configured for the Runtime,
+# which only consumes it READ-ONLY and never the raw Xray config.
+grep -Fq 'route-topology.json' rill_payload/config/default.json
+grep -Fq 'topologyPath' rill_payload/config/default.json
 grep -Fq 'ReadOnlyPaths=' systemd/rill-xray-agent-runtime.service
 grep -Fq '/var/lib/rill-xray-agent-xray' systemd/rill-xray-agent-runtime.service
-grep -Fq 'topologyPath' rill_payload/config/default.json
-grep -Fq 'route-topology.json' rill_payload/config/default.json
 # P0-x: two-phase uninstall contract (prepare -> commit/abort).
 grep -q 'rxa_uninstall_prepare()' scripts/rill_xray_agent_uninstall.sh
 grep -q 'rxa_uninstall_remove_rill()' scripts/rill_xray_agent_uninstall.sh

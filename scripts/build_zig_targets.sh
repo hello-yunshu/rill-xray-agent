@@ -1,18 +1,8 @@
 #!/usr/bin/env bash
-# Cross-compile the five native Zig entrypoints for the OpenWrt musl targets.
-#
-# Produces, per target:
-#   dist/zig/<target>/bin/rill-xray-agent-{runtime,agent,auto-evaluate,root-policy}
-#   dist/zig/<target>/SHA256SUMS          (sha256sum format, sorted)
-#   dist/zig/<target>/manifest.json       (target, cpu, files, sizes, digests,
-#                                          buildCommit, sourceSha256)
-#
-# The benchmark-only auditbench binary and the research ``apply`` entrypoint are
-# removed from the distribution tree: production Apply is the complete Python
-# executor, so the native apply binary must never ship as a production entry.
-# Only the shipped entrypoints are covered by SHA256SUMS/manifest.json, and the
-# finished manifest is self-checked with the same strict validator the
-# installer uses (scripts/native_payload_check.py).
+# Cross-compile the complete native production entrypoint allowlist for the
+# supported musl targets. The benchmark-only auditbench is removed. Only shipped
+# entrypoints enter SHA256SUMS/manifest.json; the finished payload is checked by
+# the same native verifier used by installation.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -59,12 +49,26 @@ for entry in "${TARGETS[@]}"; do
     args+=(-Dcpu="$cpu")
   fi
   ( cd "$ROOT/zig" && "$ZIG" build "${args[@]}" --release=safe --prefix "$dest" -Daudit-legacy-scan=false )
-  rm -f "$dest/bin/rill-xray-agent-auditbench" "$dest/bin/rill-xray-agent-apply"
+  rm -f "$dest/bin/rill-xray-agent-auditbench"
+  ENTRIES=(
+    rill-xray-agent
+    rill-xray-agent-agent
+    rill-xray-agent-apply
+    rill-xray-agent-auto-evaluate
+    rill-xray-agent-install
+    rill-xray-agent-manage
+    rill-xray-agent-observer
+    rill-xray-agent-rillml
+    rill-xray-agent-root-policy
+    rill-xray-agent-runtime
+  )
+  for entry in "${ENTRIES[@]}"; do
+    [[ -x "$dest/bin/$entry" ]] || { echo "missing production entry: $entry" >&2; exit 1; }
+  done
 
   (
     cd "$dest/bin"
-    sha256sum rill-xray-agent-agent rill-xray-agent-auto-evaluate \
-      rill-xray-agent-root-policy rill-xray-agent-runtime | sort -k2 > ../SHA256SUMS
+    sha256sum "${ENTRIES[@]}" | sort -k2 > ../SHA256SUMS
   )
 
   ZIG_VERSION="$ZIG_VERSION" TARGET="$target" CPU="$cpu" DEST="$dest" BUILD_COMMIT="$BUILD_COMMIT" \
@@ -94,8 +98,14 @@ manifest = {
 (dest / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(f"  {os.environ['TARGET']}: {len(files)} binaries")
 PY
-  python3 "$ROOT/integrations/xray_bash_onekey/repository_files/scripts/native_payload_check.py" \
-    --root "$dest" --triple "$target" --check
+  if [[ "$target" == "x86_64-linux-musl" && "$(uname -m)" == "x86_64" ]]; then
+    "$dest/bin/rill-xray-agent-install" payload \
+      --root "$dest" --triple "$target" \
+      ${BUILD_COMMIT:+--expect-commit "$BUILD_COMMIT"} >/dev/null
+  else
+    python3 "$ROOT/integrations/xray_bash_onekey/repository_files/scripts/native_payload_check.py" \
+      --root "$dest" --triple "$target" --check
+  fi
 done
 
 echo "wrote $OUT"

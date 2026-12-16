@@ -24,8 +24,9 @@ def verify() -> int:
         if path.is_file()
         and path != sums
         and not path.name.endswith(".pyc")
-        and not (path.relative_to(root).parts and path.relative_to(root).parts[0] == ".git")
+        and not (path.relative_to(root).parts and path.relative_to(root).parts[0] in {".git", ".worktrees"})
         and not any(part in {"__pycache__", ".pytest_cache", "target"} for part in path.relative_to(root).parts)
+        and not any(part in {".zig-cache", "zig-out"} for part in path.relative_to(root).parts)
     }
     if expected != actual:
         print("missing/extra", sorted(set(expected) ^ set(actual))[:20])

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# RX-FINAL-01/02/03: real Zig candidate install chain under a REAL systemd PID1
-# using ONLY the canonical distribution bundle.
+# FZ-07: real native candidate install chain under a REAL systemd PID1 using
+# ONLY the canonical distribution bundle. Python remains test-side only; the
+# retired dual-implementation switch is asserted to fail closed.
 #
 # Runs INSIDE a systemd-PID1 container. The repo is mounted read-only at /repo
 # for the test/qualification helpers ONLY; the installed payload must come from
@@ -92,6 +93,19 @@ host_triple() {
     esac
 }
 TRIPLE=$(host_triple)
+
+# The bootstrap no longer contains or invokes Python. It requires a native
+# helper whose identity is established outside the bundle. CI/qualification
+# supplies the checkout's verified install entrypoint as the harness-pinned
+# helper; a real deployment must instead pass RILL_XRAY_AGENT_HELPER_FILE plus
+# an externally pinned RILL_XRAY_AGENT_HELPER_SHA256 (immutable release
+# checksum/manifest). No helper bytes ever come from the bundle itself.
+if [[ -z "${RILL_XRAY_AGENT_HELPER_FILE:-}" && -z "${RILL_XRAY_AGENT_INSTALL_HELPER:-}" ]]; then
+    helper_candidate="/repo/integrations/xray_bash_onekey/assets/zig/$TRIPLE/bin/rill-xray-agent-install"
+    if [[ -x "$helper_candidate" ]]; then
+        export RILL_XRAY_AGENT_INSTALL_HELPER="$helper_candidate"
+    fi
+fi
 
 run_install() {
     RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE" \
@@ -296,11 +310,13 @@ import sys, tarfile
 names = set(tarfile.open(sys.argv[1]).getnames())
 need = {f"assets/zig/{sys.argv[2]}/manifest.json", f"assets/zig/{sys.argv[2]}/SHA256SUMS"}
 need |= {f"assets/zig/{sys.argv[2]}/bin/{n}" for n in
-         ("rill-xray-agent-agent", "rill-xray-agent-auto-evaluate",
-          "rill-xray-agent-root-policy", "rill-xray-agent-runtime")}
+         ("rill-xray-agent", "rill-xray-agent-agent", "rill-xray-agent-apply",
+          "rill-xray-agent-auto-evaluate", "rill-xray-agent-install",
+          "rill-xray-agent-manage", "rill-xray-agent-observer",
+          "rill-xray-agent-rillml", "rill-xray-agent-root-policy",
+          "rill-xray-agent-runtime")}
 missing = need - names
 assert not missing, missing
-assert not any(n.startswith("assets/") and "/rill-xray-agent-apply" in n for n in names)
 PY' bash "$BUNDLE" "$TRIPLE"
 
 # An operator-authored override in the SAME .service.d directory must survive
@@ -329,7 +345,10 @@ check "business IPC closed loop" ipc_closed_loop
 check "audit chain written by the native runtime" bash -c 'test -s /var/lib/rill-xray-agent-runtime/audit/events-000001.jsonl && test -f /var/lib/rill-xray-agent-runtime/audit/head.json'
 check "runtime state records the native implementation" bash -c 'python3 -c "import json;d=json.load(open(\"/etc/rill-xray-agent/implementation.json\"));assert d[\"implementation\"]==\"zig\",d"'
 check "config mode observe-only" mode_is observe-only
-check "production Apply stays the Python executor" bash -c 'grep -q "bin/rill-xray-agent-apply" /etc/systemd/system/rill-xray-agent-apply.service && ! test -e /opt/rill-xray-agent/bin/native/rill-xray-agent-apply'
+check "production Apply unit uses the native executor" bash -c 'grep -q "bin/rill-xray-agent-apply" /etc/systemd/system/rill-xray-agent-apply.service && test -x /opt/rill-xray-agent/bin/rill-xray-agent-apply'
+# ReadWritePaths= in the shipped unit fails the whole oneshot (226/NAMESPACE)
+# when a listed path is missing, so the installer owns that directory.
+check "apply delivery directory exists before any apply" test -d /var/lib/rill-xray-agent-runtime/delivery
 check "operator drop-in untouched after install" user_dropin_intact
 check "installer-owned drop-in exists" test -f "$OUR_DROPIN"
 
@@ -348,27 +367,28 @@ check "running digest still matches record" running_sha_matches
 check "business IPC after upgrade" ipc_closed_loop
 check "operator drop-in untouched after upgrade" user_dropin_intact
 
-# ---------------------------------------------------------------- zig -> python
-echo "=== phase 3: explicit switch to the complete Python implementation ==="
-check_log "upgrade (--impl python) rc=0" run_install --upgrade --impl python
-check "implementation record is python" is_python
-check "ExecStart is the Python entrypoint" exec_start_python
-check "python ExecStart keeps production limits" exec_start_keeps_limits
-check "installer-owned native drop-in removed" bash -c '! test -e /etc/systemd/system/rill-xray-agent-runtime.service.d/10-implementation.conf'
-check "running interpreter is Python" is_python_exe
-check "business IPC on the Python implementation" ipc_closed_loop
-check "operator drop-in untouched after switch" user_dropin_intact
+# ------------------------------------------------- retired Python dual impl
+echo "=== phase 3: Python implementation selection is rejected explicitly ==="
+expect_fail "--impl python rejected with rc=64" 64 run_install --upgrade --impl python
+expect_fail "RILL_AGENT_IMPL=python rejected with rc=64" 64 \
+    env RILL_AGENT_IMPL=python RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE" \
+        RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA" \
+        bash "$BOOTSTRAP" --upgrade
+check "native record unchanged after rejection" is_zig
+check "native ExecStart unchanged after rejection" exec_start_native
+check "business IPC after rejected Python selection" ipc_closed_loop
+check "operator drop-in untouched after rejection" user_dropin_intact
 
 # ------------------------------------------- post-commit failure injection
-echo "=== phase 4: injected post-commit failure rolls back to the previous impl ==="
-EXPECTED_PY_SHA=$(runtime_exe_sha)
+echo "=== phase 4: injected post-commit failure rolls back the native payload ==="
+EXPECTED_ZIG_SHA=$(runtime_exe_sha)
 check_log "injected failure is reported as an upgrade failure" expect_fail "injected post-commit rollback" "" \
     env RILL_AGENT_TEST_FAIL_AFTER_RESTART=1 RILL_XRAY_AGENT_BUNDLE_FILE="$BUNDLE" \
         RILL_XRAY_AGENT_BUNDLE_SHA256="$BUNDLE_SHA" RILL_AGENT_EXPECT_BUILD_COMMIT="$EXPECT_COMMIT" \
         bash "$BOOTSTRAP" --upgrade --impl zig
-check "rollback restored the previous python implementation" is_python
-check "rollback restored the python ExecStart" exec_start_python
-check "rollback restored the python binary identity" test "$(runtime_exe_sha)" = "$EXPECTED_PY_SHA"
+check "rollback restored the previous native implementation" is_zig
+check "rollback restored the native ExecStart" exec_start_native
+check "rollback restored the previous runtime binary identity" test "$(runtime_exe_sha)" = "$EXPECTED_ZIG_SHA"
 check "service is active after rollback" systemctl is-active --quiet "$SERVICE"
 check "business IPC works after rollback" ipc_closed_loop
 check "operator drop-in untouched after rollback" user_dropin_intact
@@ -388,25 +408,25 @@ rm -rf "$TAMPER_TMP" && mkdir -p "$TAMPER_TMP"
 BIN_SHA=$(tamper_bundle binary "$TAMPER_TMP/bundle-binary.tar.gz")
 check_log "tampered binary rejected by the installer" expect_fail "tampered binary" "66" \
     run_tampered "$TAMPER_TMP/bundle-binary.tar.gz" "$BIN_SHA"
-check "previous implementation still recorded as python" is_python
+check "previous native implementation still recorded" is_zig
 check "service still active after rejected upgrade" systemctl is-active --quiet "$SERVICE"
 check "business IPC still works after rejected upgrade" ipc_closed_loop
 MANIFEST_SHA=$(tamper_bundle manifest "$TAMPER_TMP/bundle-manifest.tar.gz")
 check_log "manifest with an unknown field rejected" expect_fail "unknown manifest field" "66" \
     run_tampered "$TAMPER_TMP/bundle-manifest.tar.gz" "$MANIFEST_SHA"
-check "previous implementation still recorded as python (manifest tamper)" is_python
+check "previous native implementation still recorded (manifest tamper)" is_zig
 
-# ---------------------------------------------------------------- python -> zig
-echo "=== phase 6: explicit switch back to native Zig ==="
+# ------------------------------------------------- reinstall after rejection
+echo "=== phase 6: valid native upgrade still converges after rejections ==="
 check_log "upgrade (--impl zig) rc=0" run_install --upgrade --impl zig
-check "implementation record is zig again" is_zig
-check "ExecStart native again" exec_start_native
-check "limits preserved after switching back" exec_start_keeps_limits
-check "/proc/<pid>/cmdline limits after switching back" proc_cmdline_keeps_limits
-check "running digest matches record again" running_sha_matches
-check "business IPC after switching back" ipc_closed_loop
+check "implementation record is zig" is_zig
+check "ExecStart native" exec_start_native
+check "limits preserved after upgrade" exec_start_keeps_limits
+check "/proc/<pid>/cmdline limits after upgrade" proc_cmdline_keeps_limits
+check "running digest matches record" running_sha_matches
+check "business IPC after upgrade" ipc_closed_loop
 check "state sentinel still present" test -f "$STATE_DIR/zig-upgrade-sentinel"
-check "operator drop-in untouched after switching back" user_dropin_intact
+check "operator drop-in untouched after upgrade" user_dropin_intact
 
 # ---------------------------------------------------------------- uninstall
 echo "=== phase 7: ordinary uninstall keeps config/state and user overrides ==="

@@ -29,6 +29,8 @@ from rill_xray_agent.observer_transition import (CHECKPOINT_NAME, commit_transit
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "integrations" / "xray_bash_onekey" / "repository_files" / "scripts"
+OBSERVER = Path(os.environ.get(
+    "RXA_OBSERVER_NATIVE", ROOT / "zig/zig-out/bin/rill-xray-agent-observer"))
 
 
 def _obs(xray_sha="A", xray_ok=True, xray_svc=True,
@@ -123,7 +125,9 @@ class ObserverConcurrencyTests(unittest.TestCase):
         journal.verify()
         self.assertFalse(self.checkpoint.exists())
 
-    def test_observe_py_concurrent_subprocesses_exactly_once(self):
+    def test_observe_native_concurrent_subprocesses_exactly_once(self):
+        if not OBSERVER.is_file():
+            self.fail(f"native observer missing: {OBSERVER}; build zig first")
         root = self.root / "host"
         (root / "conf/xray").mkdir(parents=True)
         (root / "conf/xray/config.json").write_text('{"inbounds":[]}')
@@ -134,9 +138,8 @@ class ObserverConcurrencyTests(unittest.TestCase):
         env["RILL_XRAY_AGENT_LOCK"] = str(self.lock)
         env["RILL_XRAY_AGENT_TOPOLOGY"] = str(self.out.parent / "route-topology.json")
         env["RILL_XRAY_AGENT_GENERATION"] = str(self.root / "generation")
-        env["RILL_XRAY_AGENT_PYTHON"] = str(ROOT / "python")
         procs = [
-            subprocess.Popen(["python3", str(SCRIPTS / "rill_xray_agent_observe.py")],
+            subprocess.Popen([str(OBSERVER)],
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             for _ in range(2)
         ]

@@ -446,7 +446,7 @@ fn paramKeys(opname: []const u8) ?[]const []const u8 {
     if (util.eql(opname, "routingRule.insert"))
         return &[_][]const u8{ "managedRuleId", "position", "selectorType", "selectorValue", "outboundTag" };
     if (util.eql(opname, "routingRule.removeManaged"))
-        return &[_][]const u8{ "ruleIndex" };
+        return &[_][]const u8{"ruleIndex"};
     if (util.eql(opname, "routingRule.replaceManaged"))
         return &[_][]const u8{ "managedRuleId", "ruleIndex", "selectorType", "selectorValue", "outboundTag" };
     if (util.eql(opname, "routingRule.moveManaged"))
@@ -664,12 +664,12 @@ pub const RouteHistory = struct {
     }
 
     const ALLOWED_FIELDS = [_][]const u8{
-        "id",                    "eventType",      "createdAtEpochSeconds",      "expiresAtEpochSeconds",
-        "recommendationId",      "planSha256",     "sourceConfigSha256",         "configurationGeneration",
-        "risk",                  "reasonCode",     "operationCount",             "operationKinds",
-        "operationsDigest",      "effectiveStage", "wouldApply",                 "wouldReject",
-        "applied",               "blockedBy",      "rejectReasonCode",           "mode",
-        "releaseReleased",       "requestSha256",  "schemaVersion",
+        "id",               "eventType",      "createdAtEpochSeconds", "expiresAtEpochSeconds",
+        "recommendationId", "planSha256",     "sourceConfigSha256",    "configurationGeneration",
+        "risk",             "reasonCode",     "operationCount",        "operationKinds",
+        "operationsDigest", "effectiveStage", "wouldApply",            "wouldReject",
+        "applied",          "blockedBy",      "rejectReasonCode",      "mode",
+        "releaseReleased",  "requestSha256",  "schemaVersion",
     };
     const BOOL_FIELDS = [_][]const u8{ "wouldApply", "wouldReject", "applied", "releaseReleased" };
     const INT_FIELDS = [_][]const u8{ "createdAtEpochSeconds", "expiresAtEpochSeconds", "configurationGeneration", "operationCount", "schemaVersion" };

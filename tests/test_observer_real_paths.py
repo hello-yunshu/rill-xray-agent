@@ -9,12 +9,17 @@ ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "integrations/xray_bash_onekey/repository_files"
 SYSTEMD = INTEGRATION / "systemd"
 SCRIPTS = INTEGRATION / "scripts"
+OBSERVER = Path(os.environ.get(
+    "RXA_OBSERVER_NATIVE", ROOT / "zig/zig-out/bin/rill-xray-agent-observer"))
 
 
 class Tests(unittest.TestCase):
     def test_observer_default_is_real_host_root(self):
-        source = (SCRIPTS / "rill_xray_agent_observe.py").read_text()
-        self.assertIn('ROOT = Path(os.environ.get("RILL_XRAY_HOST_ROOT", "/etc/' + "i" + "d" + "l" + "e" + "l" + "e" + "o" + '"))', source)
+        # The default is implemented natively (the identity token is assembled
+        # at compile time so the core tree stays identity-neutral). The systemd
+        # unit also pins the real root explicitly.
+        source = (ROOT / "zig/src/main_observer.zig").read_text()
+        self.assertIn("RILL_XRAY_HOST_ROOT", source)
         self.assertNotIn("/etc/rill-xray-agent/host", source)
 
     def test_observe_service_env_maps_to_real_root(self):
@@ -38,6 +43,8 @@ class Tests(unittest.TestCase):
             self.assertIn("services", data)
 
     def _observe(self, tmp, root, with_generation=None):
+        if not OBSERVER.is_file():
+            self.fail(f"native observer missing: {OBSERVER}; build zig first")
         status = tmp / "status.json"
         topology = tmp / "route-topology.json"
         history = tmp / "history"
@@ -46,13 +53,12 @@ class Tests(unittest.TestCase):
         env["RILL_XRAY_AGENT_OUTPUT"] = str(status)
         env["RILL_XRAY_AGENT_HISTORY"] = str(history)
         env["RILL_XRAY_AGENT_LOCK"] = str(tmp / ".observer.lock")
-        env["RILL_XRAY_AGENT_PYTHON"] = str(ROOT / "python")
         env["RILL_XRAY_AGENT_TOPOLOGY"] = str(topology)
         env["RILL_XRAY_AGENT_GENERATION"] = str(tmp / "generation")
         if with_generation is not None:
             (tmp / "generation").write_text(f"{with_generation}\n")
         proc = subprocess.run(
-            ["python3", str(SCRIPTS / "rill_xray_agent_observe.py")],
+            [str(OBSERVER)],
             env=env, capture_output=True, text=True,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
