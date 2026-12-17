@@ -7,6 +7,7 @@ pub const audit = lib.audit;
 test {
     _ = lib;
     _ = @import("backup.zig");
+    _ = @import("tests_migrated.zig");
 }
 
 test "canonical json matches python ordering and separators" {

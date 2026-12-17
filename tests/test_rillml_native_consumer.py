@@ -21,10 +21,12 @@ import tempfile
 import threading
 import time
 import unittest
+import sys
 from pathlib import Path
 
-from rill_xray_agent import rillml_ed25519
-from rill_xray_agent.canonical import canonical_bytes
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rxa_test_support as rillml_ed25519  # noqa: E402  (test-only signer/canonical helpers)
+from rxa_test_support import canonical_bytes  # noqa: E402
 
 NATIVE = os.environ.get("RXA_RILLML_NATIVE")
 SEED = bytes(range(32))
