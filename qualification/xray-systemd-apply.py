@@ -39,9 +39,18 @@ import urllib.request
 from pathlib import Path
 
 REPO = Path(os.environ.get("REPO", "/repo"))
-sys.path.insert(0, str(REPO / "python"))
 
-from rill_xray_agent.route_executor import request_digest  # noqa: E402
+
+def request_digest(request: dict) -> str:
+    """Canonical SHA-256 of an ApplyRequest body (requestSha256 excluded).
+
+    R3 retired the Python reference implementation, so the acceptance driver
+    carries the five lines it needs instead of importing a product package.
+    """
+    body = {key: value for key, value in request.items() if key != "requestSha256"}
+    raw = json.dumps(body, sort_keys=True, separators=(",", ":"),
+                     ensure_ascii=False, allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
 
 XRAY_VERSION = os.environ.get("XRAY_VERSION", "26.11.9")
 XRAY_SHA256 = os.environ.get(
