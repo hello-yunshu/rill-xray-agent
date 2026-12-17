@@ -1,6 +1,6 @@
 {
-  "bundleSha256": "99938ee6fc63758bc9e3908320afcd210db56700a32ab6e589c60e708f4840ee",
-  "canonicalDigest": "7d0f62b8b4d69789be3844d9d54b31e7c9b5b8aecc571a214dc3f1e9faff77ce",
+  "bundleSha256": "f37dd7e5a922005e2c149ff5197b5c6cbf5950a8587dc5833082dc1cdfe56299",
+  "canonicalDigest": "c700466b30c16dd651cc4e23eefdf171c355fe902adec512508463d912c4d27d",
   "files": {
     "native/zig/aarch64-linux-musl/SHA256SUMS": "a14d538b0cd2e286c2270bececbd7d68ac8e050df8aa2b43a12c059086accf1a",
     "native/zig/aarch64-linux-musl/bin/rill-xray-agent": "69c04e20921f6afa55b58e26127d869ed3c66f9e0e4f795b792087ed6ee84727",
@@ -38,7 +38,7 @@
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent-root-policy": "7c6694f9e653b750ad878f5694924fe0d03b7b9bade8b73051f0f71c4ce37370",
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime": "36fc3dee4c0032af864a67874457a288514fa3c47f0ada81108773873cb2de17",
     "native/zig/x86_64-linux-musl/manifest.json": "7f230c262dcb059b0912e744bdd0e8eb2b54a7f0dbbf43dd7ff4d41ce7e8c2b3",
-    "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz": "99938ee6fc63758bc9e3908320afcd210db56700a32ab6e589c60e708f4840ee",
+    "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz": "f37dd7e5a922005e2c149ff5197b5c6cbf5950a8587dc5833082dc1cdfe56299",
     "repository_files/rill_payload/PROVENANCE/upstream.json": "f0b19c6519717dbb12aee476af845394a454b0f8789156788f4c99e70597d891",
     "repository_files/rill_payload/config/default.json": "2354353290e0ebfb51be42c3ff82bbda1847122280384eac0e6d57254b0405c1",
     "repository_files/rill_payload/share/release-capabilities.json": "963ad21867cdf2cee47f8b0de41cacc55de162753928f2244c98b031f412f4be",
@@ -51,7 +51,7 @@
     "repository_files/scripts/native_payload_check.py": "bb82bdb91562724f2efc8a64e05f5b48f38173871bffb49bfea581b7272f1233",
     "repository_files/scripts/rill_xray_agent_bootstrap.sh": "4600df0b1a47662b6493e15d59e99a15ed9059b1a2f92612ad0125500103edc6",
     "repository_files/scripts/rill_xray_agent_install.sh": "e65bbe869043461a8de94b9a8ac786971ed01b76f9db236c9d7e1cbf897343f3",
-    "repository_files/scripts/rill_xray_agent_manager.sh": "9bc692debdc30375a8f809d179b22210554e020c7c4ab135d02736ed1f71ce34",
+    "repository_files/scripts/rill_xray_agent_manager.sh": "f7cf01f6d9e0200cf5a2d507519d2b061ed9abfd8669857ad6a628b69855fca0",
     "repository_files/scripts/rill_xray_agent_uninstall.sh": "9e97eb94f41064a543d292dfaa53ebfde4a4bbae095cf9e464c47bae6a793a91",
     "repository_files/scripts/rill_xray_agent_verify.sh": "53470ed25fd468aa0760237b682998b92dffe7c2f2723959deb013a0a3898cb2",
     "repository_files/systemd/rill-xray-agent-agent.service": "b3ffc8b58a901d685b909d9c2449a00d656c3e4a72c8d3ab436af9115db002d1",
