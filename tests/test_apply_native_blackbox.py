@@ -21,9 +21,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rill_xray_agent.canonical import file_sha256
-from rill_xray_agent.root_policy import RootExecutionPolicy
-from rill_xray_agent.route_executor import request_digest
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rxa_test_support import file_sha256, request_digest  # noqa: E402  (test-only helpers)
 
 NATIVE = os.environ.get("RXA_APPLY_NATIVE")
 # Optional: point at a real Xray build to prove the committed config is valid
@@ -101,9 +100,20 @@ class ApplyCase(unittest.TestCase):
         self.caps = self.td / "caps.json"
         self.write_caps(True)
         self.root = self.td / "root"
-        self.policy = RootExecutionPolicy(root_dir=self.root)
-        self.policy.set_mode("normal")
-        self.policy.set_route_stage("assist")
+        # Root-owned execution policy fixture: mode change then stage change,
+        # so executionEpoch is 2 (the retired reference policy bumped once per
+        # transition). Written as data on purpose: the test must not depend on
+        # a second implementation of the policy state machine.
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.execution_epoch = 2
+        (self.root / "execution-policy.json").write_text(json.dumps({
+            "schemaVersion": 1,
+            "executionEpoch": self.execution_epoch,
+            "autoConfirmed": False,
+            "autoConfirmedAtEpochSeconds": None,
+            "mode": "normal",
+            "routeStage": "assist",
+        }))
         self.projection = self.td / "proj" / "execution-policy.json"
         self.generation = self.state / "generation"
 
@@ -123,7 +133,7 @@ class ApplyCase(unittest.TestCase):
             "createdAtEpochSeconds": 1000,
             "expiresAtEpochSeconds": 9999999999,
             "configurationGeneration": self.current_generation(),
-            "executionEpoch": self.policy.execution_epoch(),
+            "executionEpoch": self.execution_epoch,
             "sourceConfigSha256": file_sha256(self.managed),
             "planSha256": "aa" * 32,
             "recommendationType": "no-recommendation",

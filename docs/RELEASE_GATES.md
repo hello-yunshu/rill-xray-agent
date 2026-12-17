@@ -2,7 +2,7 @@
 
 ## 1.0.0 (Stable) mandatory — code qualified, stable tag gated on EXTERNAL P0
 
-- exact release-byte source gates (run_all_checks, Python tests, canonical
+- exact release-byte source gates (run_all_checks, native test suite, canonical
   manifest / package sums / package tree verification, shellcheck)
 - Rill Source Gates PASS on exact HEAD; Xray Rill Xray Agent + Test Install
   (incl. release-gate umbrella) PASS on exact HEAD

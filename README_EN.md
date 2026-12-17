@@ -1,72 +1,84 @@
-# RillML Xray Agent 0.1.0
+# Rill Xray Agent 1.0.0
 
-> A local-first, fail-closed operational observation and decision-support agent for Xray management scripts.
-> Ships the portable Runtime, restricted Agent, audit chain, state and transaction recovery, backup safety, systemd units, Xray host integration files, tests and release gates.
->
-> Short name: **Rill Xray Agent**.
+> A local-first, fail-closed (disabled by default) observation and
+> decision-support agent for Xray management hosts.
+> The single business implementation is the native code under `zig/`: runtime,
+> restricted agent, CLI, apply executor, observer, manager/installer, root
+> policy and the RillML lifecycle. Target hosts need no Python, Zig or Rust.
 
-[中文](./README.md) · [Docs](./docs/)
+[中文](./README.md) · [Usage](./docs/USAGE.md) · [Release gates](./docs/RELEASE_GATES.md) · [Test migration map](./docs/TEST_MIGRATION.md)
 
 ## What it is
 
-RillML Xray Agent (short name: Rill Xray Agent) is a local observation and decision-support agent for Xray management scripts. It does not take ownership of Xray configuration; it provides observation, audit, and restricted decision-support so you get traceable, rollback-capable, auditable operation records on an Xray host.
+Rill Xray Agent provides observation, audit and bounded decision support for
+Xray hosts. It never takes ownership of the Xray configuration: validation,
+reload, rollback and service lifecycle stay with the Xray host project.
 
-## Safety defaults
+## Secure defaults
 
-- `observe-only` mode by default
-- Route Assist disabled
-- bounded automatic execution disabled
-- no upload of Xray configuration, no collection of user secrets
-- configuration validation, reload, rollback, and service lifecycle remain owned by the Xray host project
+- `observe-only` by default; route assist and bounded auto are off
+- No configuration upload, no user key collection
+- Every apply request is bound to the current generation, config digest and
+  root-policy epoch; any mismatch fails closed
 
-## Components
+## Implementation and artifacts
 
-| Component | Description |
+| Component | Purpose |
 | --- | --- |
-| `rill-xray-agent-runtime` | Owns local state, the audit chain and the decision lifecycle |
-| `rill-xray-agent-agent` | Exposes a restricted method set over a Unix socket |
-| Xray adapter | Emits only hashes, sizes, validation return codes and service states |
-| Native Zig CLI | Provides `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` and the RillML lifecycle |
+| `zig/src/main_runtime.zig` | `rill-xray-agent-runtime`: state, audit chain, decision lifecycle |
+| `zig/src/main_agent.zig` | `rill-xray-agent-agent`: restricted Unix-socket method set |
+| `zig/src/main_cli.zig` | `rill-xray-agent`: `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` and the RillML lifecycle |
+| `zig/src/main_apply.zig`, `main_observer.zig`, `main_manage.zig`, `main_install.zig`, `main_root-policy.zig`, `main_auto-evaluate.zig`, `main_rillml.zig` | remaining production entrypoints |
+| `integrations/xray_bash_onekey/` | downstream (Xray_bash_onekey) integration source: payload scripts, systemd units, the canonical manifest and the frozen three-architecture assets |
 
-## Getting started
+`bin/` only forwards to a locally built native binary; there is no second
+implementation behind it.
 
-Verify the source package locally:
+## Build and test
+
+Zig 0.17.1 is required (CI verifies the download checksum).
+
+```bash
+cd zig
+zig build --release=safe          # all production entrypoints for the host target
+zig build -Dtarget=x86_64-linux-musl --release=safe
+zig build test                    # native unit tests
+```
+
+Source and artifact gates (build first, or use the committed native payload):
 
 ```bash
 python3 scripts/verify_package_tree.py
 python3 scripts/verify_package_sums.py
-python3 scripts/verify_project_memory.py
-python3 scripts/run_all_checks.py
+python3 scripts/run_all_checks.py      # schema/integration/manifest/sums/bench
 ```
 
-CLI examples (default socket `/run/rill-xray-agent/runtime.sock`):
+Python is a development and acceptance language only (manifest builders,
+cross-repository sync, black-box test drivers). It is not part of install or
+runtime; see [docs/TEST_MIGRATION.md](./docs/TEST_MIGRATION.md).
+
+## Downstream sync
+
+`integrations/xray_bash_onekey/` is the only generation source for
+Xray_bash_onekey:
 
 ```bash
-rill-xray-agent --json status
-rill-xray-agent --json snapshot
-rill-xray-agent mode observe-only
+python3 scripts/build_zig_targets.sh        # three-arch frozen assets (ZIG=...)
+python3 scripts/sync_xray_payload.py        # payload mirrors + deterministic bundle
+python3 scripts/build_canonical_manifest.py --check
+python3 scripts/verify_zig_distribution.py --commit <sha> --assets integrations/xray_bash_onekey/assets/zig \
+  --bundle integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz --sha-file /tmp/bundle.sha
 ```
 
-## Documentation
+## Install entry
 
-- [Architecture](./docs/ARCHITECTURE.md)
-- [Security model](./docs/SECURITY_MODEL.md)
-- [Usage](./docs/USAGE.md)
-- [Release gates](./docs/RELEASE_GATES.md)
-- [Project memory / state](./PROJECT_MEMORY/01_CURRENT_STATE.md)
+On an Xray host, install through the Xray Rill submenu (`9)`) or the
+non-interactive flags `--rill-agent`, `--rill-agent-status`,
+`--rill-agent-safe-disable`, `--rill-agent-verify`, `--rill-agent-uninstall`.
+The install uses the Canonical Pin v2 verified native helper chain; see
+[docs/USAGE.md](./docs/USAGE.md).
 
 ## Status
 
-**RillML Xray Agent 0.1.0** (stable).
-
-- Production Runtime, CLI, Agent, Root Policy, Observer, Apply, Manager/Verify and install verification are static Zig binaries. End users need neither Python nor Zig; `python/` and `tests/` are test/build-only and never ship in the payload.
-- Installation/upgrade consumes prebuilt per-architecture entrypoints. The first trust anchor is an external immutable release checksum/pin (`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`), never a digest carried by the same bundle.
-- `--impl python` / `RILL_AGENT_IMPL=python` is rejected explicitly (installer 64 / CLI 2); rollback to a previous immutable bundle instead.
-- Default `observe-only`; Route Assist OFF; bounded auto OFF; local-only.
-- Docker qualification completed (fresh 20/20, Debian 12 / Ubuntu 24.04 systemd PID1, five-mode, deterministic A/B, bootstrap delivery).
-- Real bare-metal / VM qualification: **NOT RUN** (deferred by owner release policy; not claimed as PASS).
-- Known governance item: legacy public prompt orphan objects remain DEFERRED / STILL OPEN; they do not block 0.1.0.
-
-## License
-
-[MIT](./LICENSE-MIT)
+**1.0.0** (stable). Historical decisions and acceptance evidence live in
+[docs/full-zig/final-convergence.md](./docs/full-zig/final-convergence.md).
