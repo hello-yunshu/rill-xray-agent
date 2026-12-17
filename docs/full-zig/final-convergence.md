@@ -98,10 +98,18 @@ Production defects fixed while building the gate:
 ### A04 freeze and trust boundary
 
 Rebuilt with the pinned Zig 0.17.1 / ReleaseSafe from the final tree (build
-commit `f7a5562`, source digest `0763dab8`): three targets, ten entrypoints each,
-static musl. Final canonical digest `ddab3e5a` → bundle `99938ee6` / 86 files
-after the installer fix and the anchor updates; helper digests `e2de9579`,
+commit `f7a5562`, source digest `0763dab8` = `nativePayloads[*].sourceSha256`):
+three targets, ten entrypoints each, static musl. Helper digests `e2de9579`,
 `32f9a6e2`, `8556017e`.
+
+Digest of record: the canonical digest this section originally quoted,
+`ddab3e5a`, was an **intermediate** value — it was captured on the candidate
+branch `b36d27d2` while the anchor/payload bytes were still being synced, so it
+never described a merged tree. The machine-computed digest of the merged payload
+was `fd64d8f8` (bundle `99938ee6` / 86 files), which is the value Pin v2 commit
+`41a9509` recorded and the value both scheduled syncs later reported as
+`NO_CHANGE`. R2 moved it once more to `12eaf162` (bundle `fb5e4d94`) without
+touching any Zig source, so the three helper digests are unchanged. See §9.4.
 
 - No Python implementation or launcher in the payload (one Python *validator*
   tool ships in `scripts/` for build verification only; it is not referenced by
@@ -287,10 +295,14 @@ change, and the Go refactor line (`develop/go-native`, PR #182) was untouched.
 
 ### 9.4 R3 — ledger correction
 
-A04 above is corrected: `ddab3e5a` was an intermediate canonical digest, the
-value verified at that merge was `fd64d8f8` (bundle `99938ee6`), and R2 moved it
-to `12eaf162` (bundle `fb5e4d94`). Helper digests stayed
-`e2de9579 / 32f9a6e2 / 8556017e` because no Zig source changed.
+A04 is corrected in place. `ddab3e5a` belonged to the candidate tree
+`b36d27d2` before the anchor/payload sync, so it was an intermediate artifact and
+not a merged identity; the merged payload computed `fd64d8f8` (bundle
+`99938ee6`), which Pin v2 `41a9509` recorded, and R2 moved it to `12eaf162`
+(bundle `fb5e4d94`) after the host-surface work. Helper digests stayed
+`e2de9579 / 32f9a6e2 / 8556017e` because no Zig source changed. Every digest in
+this ledger is produced by `scripts/build_canonical_manifest.py`; none is
+hand-written.
 `PACKAGE_SHA256SUMS` is regenerated from the tree with the repository ignore set
 (414 entries) rather than hand-edited.
 
