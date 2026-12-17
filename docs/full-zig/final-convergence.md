@@ -210,3 +210,132 @@ modes, `integration`, `security-regression`, `rill-qualification`, `release-gate
 with `release-candidate-gate` skipped by design (no release in this task). The
 pin-only follow-up after the Agent merge re-runs the same workflows on the final
 pair.
+
+## 9. R2 closure (2026-12-17)
+
+Task: `Rill-Xray-Agent-Closure-R2-Goal.md`. Scope: R1 clean-checkout / offline
+trust chain, R2 release-version routing, R3 ledger correction. No version bump
+(`shell_version` stays `3.3.6`), no tag, no Release edit, no RillML/OpenWrt
+change, and the Go refactor line (`develop/go-native`, PR #182) was untouched.
+
+### 9.1 Baseline
+
+| Item | Value |
+|---|---|
+| Agent `main` | `d034cc0f` (remote: `main` only) |
+| Xray `main` | `58fbc1a9` |
+| Xray Pin v2 | `canonicalCommit 41a95096`, `canonicalDigest fd64d8f8`, bundle `99938ee6` |
+| Host Contract v2 | `7169f3ab` |
+| Agent Zig Native run 49992387398 (on `d034cc0f`) | **failure** in `no-Python PID1 (debian12)`: `mkdir /tmp/rill-xray-agent.XXXX/tree: No such file or directory` — the private temp dir disappeared while the container booted. The same tree was green in 49988032657 / 49912573455, so this was an environment race, not a payload regression; the bootstrap now creates its workspace with `mkdir -p` + `chmod 700` so a remount cannot produce that diagnostic |
+
+### 9.2 R2 — release-version routing (fixed)
+
+- `rxa_version_canonical` / `rxa_version_lt` / `rxa_release_channel`: only
+  canonical `MAJOR.MINOR.PATCH` (exactly three decimal segments, no leading
+  zeros, no suffix, no whitespace, ≤ 9 digits per segment, ≤ 32 chars), compared
+  with `10#` decimal arithmetic.
+- An invalid version returns **2**; `rxa_release_bundle_install` and
+  `rxa_reconcile_release` turn that into a hard error *before* any download or
+  unpack. Previously `3.3.08` produced a Bash octal error (`value too great for
+  base`) and the failing `(( ))` sent the native package down the legacy tar
+  path.
+- `publish-shell-version.yml` reads `RILL_NATIVE_HELPER_MIN_VERSION` from
+  `install.sh` and applies the same canonical parse (previously a hardcoded
+  `(3,3,7)` plus `int()` on raw segments).
+- `test_rill_native_version_gate.sh`: 90 assertions — 3.3.6, 3.3.7, 3.3.8,
+  3.3.10, 3.4.0, 4.0.0 routing; `3.3.08`, `03.3.7`, `3.3.07`, `3.3`, `3.3.7.1`,
+  `3.3.7-rc1`, empty, spaces, `v3.3.7`, overlong rejected with rc 2; entry-level
+  proof that no `curl`/`tar` is reached and the existing configuration is
+  untouched; the documented 3.3.6 legacy path still installs end to end.
+
+### 9.3 R1 — helper source and offline trust chain (fixed)
+
+- A clean Xray checkout is the offline kit: pinned bundle
+  (`assets/rill-xray-agent-xray-bundle.tar.gz`) + Canonical Pin v2. The expected
+  bundle digest comes from the pin (or an explicit caller pin), never from the
+  bundle; the per-architecture helper is extracted from the pin-verified bundle
+  into a private `0700` directory and its SHA-256 is checked against
+  `nativeHelpers[<triple>]` before it runs.
+- Explicit pins must be independent: a helper without
+  `RILL_XRAY_AGENT_HELPER_SHA256`, a digest that conflicts with the pin, a
+  symlink, a group/other-writable file, a missing executable bit, a bundle
+  without the helper member, an unknown architecture and a missing pin all fail
+  closed before any untrusted program runs; the installed payload,
+  configuration and units stay byte-identical.
+- `RILL_XRAY_AGENT_INSTALL_HELPER` is now only an alias: it never waives the
+  digest and is rejected when it names a different file than
+  `RILL_XRAY_AGENT_HELPER_FILE` (“verify A, execute B”).
+- A local native bundle is routed explicitly to the native channel, so the still
+  unbumped `shell_version` cannot send it to the legacy extraction path.
+- Real install gate (`clean-checkout-install`, debian12 systemd PID1, no
+  interpreter in the image, `unshare -n`): clean checkout install, pinned helper
+  recorded, units active, health ready, native observer/manage/root-policy,
+  no Python files, reinstall through the installed manager preserving the
+  configuration, tampered bundle / missing-architecture refused with the old
+  service intact — **34 PASS, 0 FAIL**.
+- Defects found and fixed by that gate (all in the delivered pair):
+  1. the manager resolved `scripts_dir` from Xray and ran a missing/stale
+     `rill_xray_agent_install.sh` (#37);
+  2. the manager’s “install or repair” re-ran the installed installer without a
+     `rill_payload` tree next to it (#38);
+  3. a plain reinstall over live binaries failed with `ETXTBSY`; the bootstrap
+     now selects the transactional `--upgrade` path when a payload exists;
+  4. the release gate’s helper-byte check pointed at a `native/zig` path that
+     never existed (would crash the first real publish) — now `assets/zig`;
+  5. `PACKAGE_SHA256SUMS` generation pulled local-only directories
+     (`.attachments`, worktrees) into the digest list.
+
+### 9.4 R3 — ledger correction
+
+A04 above is corrected: `ddab3e5a` was an intermediate canonical digest, the
+value verified at that merge was `fd64d8f8` (bundle `99938ee6`), and R2 moved it
+to `12eaf162` (bundle `fb5e4d94`). Helper digests stayed
+`e2de9579 / 32f9a6e2 / 8556017e` because no Zig source changed.
+`PACKAGE_SHA256SUMS` is regenerated from the tree with the repository ignore set
+(414 entries) rather than hand-edited.
+
+### 9.5 Merge order actually executed
+
+1. Agent #36 — bootstrap pin hardening + downstream/offline docs → `f536e05`
+2. Agent #37 — manager script resolution → `c645cf6`
+3. Agent #38 — manager install route → `db8d984`
+4. Xray #191 — version gate, checkout pin trust chain, four test files + CI
+   wiring, publish-gate fix, Host Contract `9789b28a`, payload/pin through
+   `db8d984` → `6ea7fa75`
+5. Agent #39 — Host Contract sync `9789b28a` → `65e799e`
+6. Xray #193 — canonical re-pin `12eaf162` / bundle `fb5e4d94` / commit
+   `65e799e` → `902c607`
+7. This ledger update (documents only; it does not touch the canonical payload,
+   so the pin above stays valid)
+
+### 9.6 Final evidence
+
+| Gate | Result |
+|---|---|
+| Agent Zig Native (13 jobs incl. A02 real Xray+systemd, no-Python PID1, QEMU armv7) | SUCCESS on `b9ba687` (run 50044819901) and again on `65e799e` |
+| Agent Source Gates | SUCCESS on `b9ba687` (run 50044819820) |
+| Agent PID1 Systemd | SUCCESS on `b9ba687` (run 50044819798) |
+| Xray Rill Xray Agent (integration + clean-checkout PID1 install 34/0) | SUCCESS on `dea5ba9` (run 50033143030) |
+| Xray Test Install (24 checks) | SUCCESS on `dea5ba9` (run 50033143142) |
+
+| Item | Final value |
+|---|---|
+| Agent `main` (product/canonical head) | `65e799e` — the following ledger commit is documents-only |
+| Xray `main` | `902c607` |
+| Xray Pin v2 | `canonicalCommit 65e799e`, `canonicalDigest 12eaf162`, bundle `fb5e4d94`, helpers `e2de9579 / 32f9a6e2 / 8556017e` |
+| Host Contract v2 | `9789b28a` |
+| Bidirectional sync | `check-rill-drift` → `changed=false`; Agent host-contract sync → `NO_CHANGE` |
+| Release state | `shell_version 3.3.6`, no tag, no Release, CDN/API untouched |
+
+### 9.7 Remaining risk
+
+- The pinned payload is native while `shell_version` is still `3.3.6`. A host
+  that installs from a checkout and later uses the installed menu **without** a
+  checkout falls back to the documented 3.3.6 legacy Release path (the old
+  published payload). That is the D01 compatibility rule, not a regression, and
+  the next version bump (≥ 3.3.7) removes it.
+- Real install evidence is x86_64 only (this sandbox has no root/systemd).
+  aarch64/armv7 are covered by static digest checks of the frozen helpers plus
+  the Agent QEMU armv7 payload job; no QEMU run exercises the Xray host path.
+- The integration token cannot dispatch or re-run workflows, so every result
+  cited here comes from a push-triggered run on the final commit of each branch.
