@@ -1,5 +1,11 @@
 # Xray_bash_onekey downstream handoff (read-only verification)
 
+> **Status update (R2 closure, 2026-12-17):** sections 1.1-1.4 below are the
+> original R1 handoff and are kept as history. The downstream owner has since
+> implemented the helper pin, the native observer call sites, deletion-aware
+> sync and the native test rewrites. The resulting clean-checkout / offline /
+> recovery procedure is documented in section 5.
+
 No downstream repository was modified, pushed, tagged or synchronized. The
 following is the minimal compatibility work identified from a read-only clone
 of `hello-yunshu/Xray_bash_onekey` main at
@@ -132,4 +138,99 @@ the automatic sync must not run until the downstream owner applies §1.1/§1.2.
 Release order that is safe: publish helper assets + pin (downstream) → activate
 `nativeHelpers` in `rxa_release_bundle_install()` → switch the observer call
 sites → then sync the canonical payload.
+
+## 5. Implemented downstream procedure (R2, 2026-12-17)
+
+The trust chain is now implemented in `install.sh` (release surface) and in
+`scripts/rill_xray_agent_bootstrap.sh`. Every expected digest comes from the
+Canonical Pin v2 (`repository_files/rill_integration/RILL_CANONICAL_PIN.json`)
+or from an equally explicit caller pin; no digest is recomputed from the file
+about to be trusted.
+
+### 5.1 Clean checkout (offline, no environment variables)
+
+A checkout already carries the whole offline kit: the pinned bundle in
+`assets/rill-xray-agent-xray-bundle.tar.gz`, the Canonical Pin, and the
+per-architecture helper **inside** that pinned bundle.
+
+```bash
+git clone https://github.com/hello-yunshu/Xray_bash_onekey.git
+cd Xray_bash_onekey
+sudo bash install.sh          # 9) Rill Xray AI 运维助手 → 1) 安装 AI 判断引擎
+```
+
+`rxa_install_bootstrap` then:
+
+1. maps `uname -m` to `x86_64-linux-musl`, `aarch64-linux-musl` or
+   `arm-linux-musleabihf` (anything else is refused with the supported list);
+2. reads `bundleSha256` from the pin and refuses a bundle whose bytes differ;
+3. extracts `assets/zig/<triple>/bin/rill-xray-agent-install` from that already
+   verified bundle into a private 0700 directory and checks its SHA-256 against
+   `nativeHelpers[<triple>].sha256`;
+4. hands the verified helper and both digests to the bootstrap script, which
+   re-checks the helper (regular file, not a symlink, not group/other writable,
+   executable, digest before exec) and lets the helper verify + unpack the
+   bundle;
+5. the extracted installer performs the real install. No network access happens
+   in this path.
+
+The run prints the helper that was actually used, for example:
+
+```
+使用已校验的 native helper：rill-xray-agent-install-x86_64-linux-musl (sha256 e2de9579…)
+```
+
+### 5.2 Offline kit for a host without the checkout
+
+Copy the checkout (or `install.sh`, `scripts/rill_xray_agent_bootstrap.sh`,
+`repository_files/rill_integration/RILL_CANONICAL_PIN.json` and `assets/`) and
+run the same command with the network disabled. If a piece is missing the run
+fails before executing anything and names the missing item:
+
+| missing piece | message |
+|---|---|
+| bundle digest / pin | `缺少可信的 Rill bundle 摘要` |
+| pin without this architecture | `Canonical Pin 缺少当前架构` |
+| bundle without the helper member | `已校验的 Rill bundle 不包含 <triple> 的 helper` |
+| helper without its digest | `必须同时提供外部可信的 RILL_XRAY_AGENT_HELPER_SHA256` |
+| helper digest conflicting with the pin | `与 Canonical Pin 冲突` |
+| unsupported CPU | `不支持的 CPU 架构` (lists x86_64/aarch64/armv7) |
+
+Explicit pins are supported for a locally built (unreleased) payload:
+
+```bash
+sudo RILL_XRAY_AGENT_BUNDLE_SHA256=<sha256 of the local bundle> \
+     RILL_XRAY_AGENT_HELPER_FILE=/path/to/rill-xray-agent-install-<triple> \
+     RILL_XRAY_AGENT_HELPER_SHA256=<sha256 of that helper> \
+     bash install.sh
+```
+
+Both values are external pins. `RILL_XRAY_AGENT_INSTALL_HELPER` is only an alias
+for `RILL_XRAY_AGENT_HELPER_FILE`: it never waives the digest and is rejected
+when it names a different file.
+
+### 5.3 Failure recovery
+
+Every refusal happens before the untrusted program runs and before the installed
+payload is touched: the previous `/opt/rill-xray-agent` tree, the configuration
+under `/etc/rill-xray-agent` and the running units stay exactly as they were.
+To recover, fix the named piece and re-run the same command; a successful
+install preserves the existing `config.json` (mode/route-assist/bounded-auto
+settings are carried over).
+
+### 5.4 Version routing
+
+`rxa_release_channel` accepts only canonical `MAJOR.MINOR.PATCH` versions
+(no leading zeros, no suffixes, no extra segments) and compares them in decimal
+against `RILL_NATIVE_HELPER_MIN_VERSION` (also read by the release workflow, so
+the floor cannot drift):
+
+| version | channel |
+|---|---|
+| `< 3.3.7` (e.g. `3.3.6`) | documented legacy extraction path |
+| `>= 3.3.7` (e.g. `3.3.7`, `3.3.10`, `3.4.0`, `4.0.0`) | trusted helper chain |
+| non-canonical (`3.3.08`, `03.3.7`, `3.3`, `3.3.7-rc1`, empty, overlong) | hard error before download/unpack |
+
+The local checkout path uses the native channel explicitly, because the payload
+it carries is native regardless of the still-unbumped `shell_version`.
 
