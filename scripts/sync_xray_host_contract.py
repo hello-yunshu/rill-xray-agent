@@ -74,11 +74,24 @@ def host_surface(blob: bytes, name: str = INTEGRATION_SURFACE) -> bytes:
 def package_sums() -> None:
     sums = ROOT / "PACKAGE_SHA256SUMS"
     rows = []
+    # Local-only working directories (uploaded task attachments, worktrees,
+    # caches) are never part of the released tree, so they must not enter the
+    # package digest list -- otherwise a developer box and CI disagree.
+    ignored_parts = {
+        ".git",
+        ".attachments",
+        ".worktrees",
+        "__pycache__",
+        ".pytest_cache",
+        "target",
+        ".zig-cache",
+        "zig-out",
+    }
     for path in sorted(ROOT.rglob("*")):
         if not path.is_file() or path == sums or path.name.endswith(".pyc"):
             continue
         rel = path.relative_to(ROOT)
-        if ".git" in rel.parts or "__pycache__" in rel.parts or ".pytest_cache" in rel.parts or "target" in rel.parts:
+        if ignored_parts.intersection(rel.parts):
             continue
         data = path.read_bytes()
         if b"\0" not in data:
