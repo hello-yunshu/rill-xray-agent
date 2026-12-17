@@ -329,6 +329,8 @@ hand-written.
 | Agent PID1 Systemd | SUCCESS on `b9ba687` (run 50044819798) |
 | Xray Rill Xray Agent (integration + clean-checkout PID1 install 34/0) | SUCCESS on `dea5ba9` (run 50033143030) |
 | Xray Test Install (24 checks) | SUCCESS on `dea5ba9` (run 50033143142) |
+| Agent `main` after merge (product tree) | SUCCESS on `b1d89be` — Zig Native 50064501052, Source Gates 50064501234, PID1 50064501059 |
+| Xray `main` after re-pin | SUCCESS on `902c607` — Rill Xray Agent 50054133146, Test Install 50054133042 |
 
 | Item | Final value |
 |---|---|
