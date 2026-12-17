@@ -67,7 +67,7 @@ jobs:
         run: cd zig && /opt/zig/zig build test --summary all
       - name: Native payload manifest/ELF negative tests
         run: |
-          python3 -m pytest tests/test_native_payload_manifest.py -q
+          python3 -m unittest discover -s tests -p 'test_native_payload_manifest.py' -v
       - name: RX-FINAL-06 boundary fixtures (capacity/pending/replay/50 restarts)
         run: |
           python3 scripts/rx_boundaries.py \
