@@ -40,6 +40,7 @@ digest, UUID5) are pinned in `zig/src/tests.zig` plus the new
 | --- | --- |
 | `tests/rxa_test_support.py` | test-only canonical-JSON/digest/Ed25519 helpers so black-box tests can build fixtures and compute expectations without a second implementation |
 | `scripts/*.py` | builders and gates: canonical manifest, deterministic bundle, package sums/tree, project memory, bench summary, schema validation, cross-repo sync/verify, soak/boundary drivers, payload size, qualification subject |
+| `scripts/rillml_consumer_oracle/` | CI-only oracle for the remote stable-index gate: it independently fetches the signed index and verifies a real published RillML release, so the gate is not grading the product with the product. Never shipped; the product consumes RillML through `zig/src/rillml*.zig` |
 | `qualification/*.py` | acceptance drivers executed inside CI containers (`zig-ipc-client`, `verify-native-identity`, `xray-systemd-apply`) |
 | `integrations/xray_bash_onekey/tools/*.py` | downstream repository sync/verification tools consumed by Xray CI |
 
