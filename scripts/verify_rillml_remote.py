@@ -30,9 +30,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "python"))
+sys.path.insert(0, str(ROOT / "scripts"))
 
-from rill_xray_agent.rillml_artifact import (  # noqa: E402
+from rillml_consumer_oracle.rillml_artifact import (  # noqa: E402
     detect_platform,
     fetch_release_index,
     load_expected_release_version,
@@ -99,7 +99,7 @@ def main() -> int:
         # index (same code path install() uses). Nothing is activated here.
         dest = Path(scratch) / "staging"
         dest.mkdir(parents=True, exist_ok=True)
-        from rill_xray_agent.rillml_artifact import download_artifact
+        from rillml_consumer_oracle.rillml_artifact import download_artifact
         binary = download_artifact(artifact, dest)
         verify_artifact_file(artifact, binary)
         summary["download"] = {
@@ -111,7 +111,7 @@ def main() -> int:
         # Controlled lightweight probe (--help). A real startup probe would need
         # model/handler packs from the signed index (handshake path); the
         # lightweight probe proves execution + ABI compatibility for the gate.
-        from rill_xray_agent.rillml_artifact import probe_runtime
+        from rillml_consumer_oracle.rillml_artifact import probe_runtime
         probe = probe_runtime(binary, expected_version=artifact["version"])
         summary["probe"] = probe
 
