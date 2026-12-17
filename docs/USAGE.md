@@ -116,8 +116,13 @@ observation snapshot.
   installed payload; Zig is needed only when building from source.
 - Bootstrap requires an externally pinned native helper
   (`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`, or an
-  independently pre-verified `RILL_XRAY_AGENT_INSTALL_HELPER`). Supplying only
-  the bundle SHA fails closed until the downstream pin supplies the helper.
+  independently pre-verified `RILL_XRAY_AGENT_INSTALL_HELPER`). The alias never
+  waives the digest, and every run re-checks the exact file it executes.
+  A clean Xray checkout needs no pre-set variables: the pinned bundle and the
+  Canonical Pin v2 it carries fix both digests, and the matching helper is taken
+  from that pin-verified bundle (see
+  `docs/full-zig/downstream-handoff.md` §5). Supplying only the bundle SHA, or
+  any digest that conflicts with the pin, still fails closed.
 - Public prompt orphan objects in upstream history are a known governance
   item (deferred by owner policy, not resolved).
 - The agent never executes mode changes or Xray lifecycle actions beyond the
