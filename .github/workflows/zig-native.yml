@@ -65,10 +65,6 @@ jobs:
           /opt/zig/zig build --release=safe --summary all
       - name: Native unit tests
         run: cd zig && /opt/zig/zig build test --summary all
-      - name: Python <-> Zig equivalence
-        run: |
-          python3 -m pip install --break-system-packages --quiet pytest
-          PYTHONPATH=python python3 -m pytest tests/zig_equivalence -q
       - name: Native payload manifest/ELF negative tests
         run: |
           python3 -m pytest tests/test_native_payload_manifest.py -q

@@ -42,7 +42,12 @@ with tarfile.open(bundle_path, "r:gz") as archive:
         assert not member.name.startswith("/")
         assert ".." not in Path(member.name).parts
 
-source_py = root / "python/rill_xray_agent"
+# R3: the Python reference implementation is retired. The source tree must not
+# grow it back, and the canonical payload must never carry it.
+assert not (root / "python" / "rill_xray_agent").exists(), \
+    "retired Python business implementation reappeared in the source tree"
+assert not (root / "python" / "rollback_bin").exists(), \
+    "retired Python rollback launchers reappeared in the source tree"
 payload_py = repository_files / "rill_payload/python/rill_xray_agent"
 assert not payload_py.exists(), "retired Python implementation leaked into canonical payload"
 assert not (repository_files / "scripts/rill_xray_agent_observe.py").exists()
@@ -72,13 +77,12 @@ assert "RILL_XRAY_AGENT_BUNDLE_FILE" in bootstrap
 assert "RILL_XRAY_AGENT_BUNDLE_URL" in bootstrap
 assert "rill-xray-agent/main" not in bootstrap, "bootstrap must not discover mutable main"
 
-init_blob = (source_py / "__init__.py").read_text()
-m_version = re.search(r'__version__\s*=\s*["\']([^"\']+)["\']', init_blob)
-assert m_version, "no package __version__"
+# R3: VERSION is the single version source (the retired Python package used to
+# carry a duplicate __version__); the payload candidate must match it.
 version = (root / "VERSION").read_text().strip()
-assert version == m_version.group(1), f"VERSION {version} != __version__"
+assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), f"invalid VERSION: {version}"
 candidate = json.loads((repository_files / "rill_payload/config/default.json").read_text())["candidate"]
-assert candidate == m_version.group(1), f"payload candidate {candidate} != {m_version.group(1)}"
+assert candidate == version, f"payload candidate {candidate} != VERSION {version}"
 
 with tarfile.open(bundle_path, "r:gz") as archive:
     names = {member.name for member in archive.getmembers()}

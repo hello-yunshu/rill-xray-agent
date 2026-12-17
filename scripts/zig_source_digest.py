@@ -35,6 +35,10 @@ def source_files() -> list[str]:
     keep = [
         name for name in names
         if any(name == prefix or name.startswith(prefix) for prefix in SOURCE_PATHS)
+        # Test-only sources never reach a shipped binary, so they must not move
+        # the payload source identity. Without this, adding a unit test would
+        # force a three-architecture rebuild and a re-pin for zero product bytes.
+        and not Path(name).name.startswith("tests")
     ]
     if not keep:
         raise SystemExit("no tracked Zig sources found (is this a git checkout?)")

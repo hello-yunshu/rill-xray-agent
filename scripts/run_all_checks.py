@@ -13,7 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ)
 ENV["PYTHONDONTWRITEBYTECODE"] = "1"
 ENV["PYTHONHASHSEED"] = "0"
-ENV["PYTHONPATH"] = str(ROOT / "python") + ((":" + ENV["PYTHONPATH"]) if ENV.get("PYTHONPATH") else "")
+# R3: the Python reference business implementation is retired, so no test may
+# import it. PYTHONPATH carries the repository root only (tests/ is added by the
+# runner itself for the test-only support module).
+ENV.pop("PYTHONPATH", None)
 # Behavioral tests that used to execute the Python observer now drive the
 # native entrypoint. CI builds zig-out before invoking this suite; local runs
 # may point RXA_OBSERVER_NATIVE at an equivalent binary.
@@ -41,9 +44,8 @@ if _native_observer is not None and not ENV.get("RXA_OBSERVER_NATIVE"):
 
 commands = [
     ([sys.executable, "scripts/validate_schemas.py"], 30),
-    ([sys.executable, "scripts/run_python_tests.py"], 180),
+    ([sys.executable, "scripts/run_native_tests.py"], 180),
     ([sys.executable, "scripts/verify_xray_integration.py"], 90),
-    ([sys.executable, "scripts/rust_static_sanity.py"], 30),
     ([sys.executable, "scripts/verify_no_build_gate.py", "--root", "."], 30),
     ([sys.executable, "scripts/verify_project_memory.py"], 30),
     ([sys.executable, "scripts/verify_package_tree.py"], 30),

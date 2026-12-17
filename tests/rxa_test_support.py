@@ -1,16 +1,44 @@
-"""Dependency-free RFC 8032 Ed25519 for release-index signature verification.
+"""Test-only support helpers (no product behaviour).
 
-The downstream rill-xray-agent payload is pure standard-library Python, so the
-upstream rill-ml release index (``stable-index.json``) Ed25519 signature is
-verified here without importing ``cryptography``/``PyNaCl``. Only the verifier
-is used by production paths; the signing helpers exist solely to build
-deterministic test fixtures and are explicitly TEST_ONLY.
+R3 retired the Python reference implementation. The remaining native black-box
+tests still need pure serialization/digest/Ed25519 primitives to build fixtures
+and compute independent expectations, so those primitives live here. They are
+imported by tests only, are never shipped, and carry no product decisions.
+
+Source: python/rill_xray_agent/{canonical,rillml_ed25519}.py at commit 2b9b362
+(retired in this change).
 """
-from __future__ import annotations
+import hashlib,json,os,tempfile
+from pathlib import Path
+def canonical_bytes(v):return json.dumps(v,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()
+def digest(v):return hashlib.sha256(canonical_bytes(v)).hexdigest()
+def file_sha256(path):
+ h=hashlib.sha256()
+ with Path(path).open('rb') as f:
+  for c in iter(lambda:f.read(1048576),b''):h.update(c)
+ return h.hexdigest()
+def fsync_dir(path):
+ fd=os.open(path,os.O_RDONLY|getattr(os,'O_DIRECTORY',0))
+ try:os.fsync(fd)
+ finally:os.close(fd)
+def atomic_write_bytes(path,data,mode=0o600):
+ path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+ if path.is_symlink():raise ValueError(f'symlink target: {path}')
+ fd,tmp=tempfile.mkstemp(prefix='.'+path.name+'.',dir=path.parent)
+ try:
+  with os.fdopen(fd,'wb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+  os.chmod(tmp,mode);os.replace(tmp,path);fsync_dir(path.parent)
+ finally:
+  try:os.unlink(tmp)
+  except FileNotFoundError:pass
+def atomic_write_json(path,v,mode=0o600):atomic_write_bytes(path,canonical_bytes(v)+b'\n',mode)
+def read_json(path):
+ path=Path(path)
+ if path.is_symlink() or not path.is_file():raise ValueError(f'unsafe/missing JSON: {path}')
+ return json.loads(path.read_text())
 
 import hashlib
 
-__all__ = ['verify', 'sign', 'public_key_from_seed', 'verify_hex']
 
 # Curve25519 prime and Ed25519 group order.
 _Q = 2 ** 255 - 19
@@ -129,3 +157,8 @@ def sign(seed: bytes, message: bytes) -> bytes:
     k = _sha512_modl(r_encoded, public_key_from_seed(seed), message)
     s = (r + k * a) % _L
     return r_encoded + s.to_bytes(32, 'little')
+
+def request_digest(request):
+    """Canonical SHA-256 of an ApplyRequest body (requestSha256 excluded)."""
+    body = {k: v for k, v in request.items() if k != "requestSha256"}
+    return digest(body)

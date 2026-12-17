@@ -32,7 +32,7 @@ jobs:
             -Drillml-test-hooks=true --prefix "$RUNNER_TEMP/rxa-zig-test-out"
       - name: Native RillML consumer black-box tests (signed fixtures, no upstream build)
         run: |
-          PYTHONPATH=python RXA_RILLML_NATIVE="$RUNNER_TEMP/rxa-zig-test-out/bin/rill-xray-agent-rillml" \
+          RXA_RILLML_NATIVE="$RUNNER_TEMP/rxa-zig-test-out/bin/rill-xray-agent-rillml" \
             python3 -m unittest -v tests.test_rillml_native_consumer
       - name: Build isolated Apply fault-injection test binary (never shipped)
         run: |
@@ -41,11 +41,11 @@ jobs:
             -Dapply-test-hooks=true --prefix "$RUNNER_TEMP/rxa-apply-test-out"
       - name: Native Apply black-box matrix (commit, rollback, gates, recovery, spool)
         run: |
-          PYTHONPATH=python RXA_APPLY_NATIVE="$RUNNER_TEMP/rxa-apply-test-out/bin/rill-xray-agent-apply" \
+          RXA_APPLY_NATIVE="$RUNNER_TEMP/rxa-apply-test-out/bin/rill-xray-agent-apply" \
             python3 -m unittest -v tests.test_apply_native_blackbox
       - name: Native Observer behavior tests (concurrency, real paths, projection)
         run: |
-          PYTHONPATH=python RXA_OBSERVER_NATIVE="$PWD/zig/zig-out/bin/rill-xray-agent-observer" \
+          RXA_OBSERVER_NATIVE="$PWD/zig/zig-out/bin/rill-xray-agent-observer" \
             python3 -m unittest -v tests.test_observer_concurrency tests.test_observer_real_paths
       - run: python3 -m pip install jsonschema
       - run: python3 scripts/run_all_checks.py
