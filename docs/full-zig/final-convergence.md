@@ -151,9 +151,10 @@ sets `enabled: true` after both mains carry the final pair.
 1. Agent #33 interlock → `cf60252`; Xray #186 interlock.
 2. Xray #187 host release surface, Pin v2 writer, Host Contract v2 → `a711290`.
 3. Agent #32 (A01/A02/A03/A04 + anchor + C01) → `51ab696`.
-4. Xray re-pin to `51ab696` (payload bytes unchanged) + Pin v2 + D08 tests → #189.
-5. Agent main commit that sets `enabled: true` after both mains carry the final
-   pair (this ledger commit), then Xray main does the same with its pin.
+4. Xray re-pin to `41a9509` (bundle `99938ee6`, payload bytes unchanged) + Pin v2
+   + D08 tests → #189 → Xray `15a711e4`.
+5. Agent #34 sets `enabled: true` after both mains carry the final pair →
+   `41a9509`; the Xray pin commit carries the same switch.
 
 ## 7. Final evidence
 
@@ -187,6 +188,21 @@ service, and a deliberately broken restart that keeps
 `rollbackUnverified` + `recovery_required` until the host is repaired and the
 retry commits generation 2 — `A02 result: 45 passed, 0 failed` (the whole job,
 including the 83-check native install suite that precedes it, is 126 PASS).
+
+### Scheduled syncs after the resume
+
+The fail-closed switch was flipped in both mains before these runs, and both
+sync jobs actually executed (no skipped job, no branch, no PR):
+
+| Repository | Run | Output |
+|---|---|---|
+| Agent `sync-xray-host-contract` | [49950843761](https://github.com/hello-yunshu/rill-xray-agent/actions/runs/49950843761) | `NO_CHANGE (audit metadata drift only: 686d65f6 -> 58fbc1a9 keeps host contract 7169f3ab)`, `PASS: Rill host contract matches install.sh source` |
+| Xray `sync-rill-canonical` | [49946912831](https://github.com/hello-yunshu/Xray_bash_onekey/actions/runs/49946912831) | `NO_CHANGE` (pinned digest `fd64d8f8` = current, `pin_schema=2`) |
+
+`58fbc1a9` is the translation-only Xray main that landed after the pin merge;
+the host contract digest and the pinned canonical digest are unchanged, which is
+exactly why neither run opened a PR. The interlock skip path itself was observed
+earlier (run 49890943171: `interlock: success`, `sync: skipped`).
 
 Xray gates on the native payload PR (#189) ran before the final Agent anchor:
 24 checks SUCCESS (install matrix, minimal bootstrap, stats readout, true-fresh
