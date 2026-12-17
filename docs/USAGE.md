@@ -1,6 +1,6 @@
 # Usage
 
-Rill Xray Agent 0.1.0 is a local-first observation and decision-support agent
+Rill Xray Agent 1.0.0 is a local-first observation and decision-support agent
 for Xray hosts. This document is the user-facing manual; the developer
 integration workflow is covered in [Developer / integration](#developer--integration).
 
@@ -112,8 +112,9 @@ observation snapshot.
   was completed; no real-host claim is made.
 - The production runtime and all operator/root entrypoints are static Zig
   binaries (`nativeRuntimeSupported=true`, `supportedRuntime=static-zig`).
-  Python remains only a test/reference/build dependency and is absent from the
-  installed payload; Zig is needed only when building from source.
+  The retired Python reference implementation is gone from the tree; Python is
+  used only by developer/acceptance tooling and is absent from the installed
+  payload. Zig is needed only when building from source.
 - Bootstrap requires an externally pinned native helper
   (`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`, or an
   independently pre-verified `RILL_XRAY_AGENT_INSTALL_HELPER`). The alias never

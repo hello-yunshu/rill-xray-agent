@@ -1,72 +1,78 @@
-# RillML Xray Agent 0.1.0
+# Rill Xray Agent 1.0.0
 
 > 本地优先、fail-closed（默认关闭）的 Xray 管理脚本观测与决策支持代理。
-> 包含可移植运行时（Runtime）、受限代理（Agent）、审计链、状态与事务恢复、备份安全、systemd 单元、Xray 宿主集成、测试与发布门禁。
->
-> 简称：**Rill Xray Agent**。
+> 唯一业务实现是 `zig/` 下的原生程序：运行时、受限 Agent、CLI、Apply 执行器、
+> 观察器、管理/安装器、Root Policy 与 RillML 生命周期。
+> 目标机不需要 Python、Zig 或 Rust。
 
-[English](./README_EN.md) · [文档目录](./docs/)
+[English](./README_EN.md) · [使用说明](./docs/USAGE.md) · [发布门禁](./docs/RELEASE_GATES.md) · [测试迁移映射](./docs/TEST_MIGRATION.md)
 
 ## 它是什么
 
-RillML Xray Agent（简称 Rill Xray Agent）是一个面向 Xray 管理脚本的本地观测与决策支持代理。它不接管 Xray 的配置所有权，只提供观测、审计与受限的决策支持能力，帮助你在 Xray 主机上获得可追踪、可回滚、可审计的操作记录。
+RillML Xray Agent（简称 Rill Xray Agent）面向 Xray 管理脚本主机提供观测、
+审计与受限的决策支持。它不接管 Xray 配置所有权：配置校验、重载、回滚与服务
+生命周期仍由 Xray 宿主项目负责。
 
 ## 安全默认
 
-- 默认 `observe-only`（仅观测）模式
-- 路由辅助（Route Assist）关闭
-- 自动执行（bounded auto）关闭
+- 默认 `observe-only`（仅观测），路由辅助（Route Assist）与自动执行（bounded auto）关闭
 - 不上传 Xray 配置，不采集用户密钥
-- 配置校验、重载、回滚与服务生命周期始终由 Xray 宿主项目负责
+- 所有 Apply 请求都绑定当前 generation、配置摘要与 root 策略 epoch，失败即拒绝
 
-## 组成
+## 实现与产物
 
 | 组件 | 说明 |
 | --- | --- |
-| `rill-xray-agent-runtime` | 拥有本地状态、审计链与决策生命周期 |
-| `rill-xray-agent-agent` | 通过受限 Unix socket 暴露方法集 |
-| Xray 适配器 | 仅输出哈希、大小、校验返回码与服务状态 |
-| 原生 Zig CLI | 提供 `status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` 等命令，并承载 RillML 生命周期 |
+| `zig/src/main_runtime.zig` | `rill-xray-agent-runtime`：状态、审计链与决策生命周期 |
+| `zig/src/main_agent.zig` | `rill-xray-agent-agent`：受限 Unix socket 方法集 |
+| `zig/src/main_cli.zig` | `rill-xray-agent`：`status` / `health` / `metrics` / `config` / `snapshot` / `mode` / `inspect` 与 RillML 生命周期 |
+| `zig/src/main_apply.zig`、`main_observer.zig`、`main_manage.zig`、`main_install.zig`、`main_root-policy.zig`、`main_auto-evaluate.zig`、`main_rillml.zig` | 其余生产入口 |
+| `integrations/xray_bash_onekey/` | 下游（Xray_bash_onekey）集成源：payload 脚本、systemd、Canonical Manifest 与三架构冻结资产 |
 
-## 快速开始
+`bin/` 只是指向本地构建产物的薄转发器，不包含第二套实现。
 
-本地验证源码包：
+## 构建与测试
+
+需要 Zig 0.17.1（CI 校验下载摘要）。
+
+```bash
+cd zig
+zig build --release=safe          # 本机架构全部生产入口
+zig build -Dtarget=x86_64-linux-musl --release=safe
+zig build test                    # 原生单元测试
+```
+
+源码与制品门禁（需要先构建或使用已提交的原生载荷）：
 
 ```bash
 python3 scripts/verify_package_tree.py
 python3 scripts/verify_package_sums.py
-python3 scripts/verify_project_memory.py
-python3 scripts/run_all_checks.py
+python3 scripts/run_all_checks.py      # schema/集成/清单/摘要/bench 汇总
 ```
 
-CLI 使用示例（默认 socket 为 `/run/rill-xray-agent/runtime.sock`）：
+Python 仅作为开发与验收工具语言（构建清单、跨仓同步、黑盒测试驱动），
+不参与安装或运行；详细边界见 [docs/TEST_MIGRATION.md](./docs/TEST_MIGRATION.md)。
+
+## 下游同步
+
+`integrations/xray_bash_onekey/` 是 Xray_bash_onekey 的唯一生成源：
 
 ```bash
-rill-xray-agent --json status
-rill-xray-agent --json snapshot
-rill-xray-agent mode observe-only
+python3 scripts/build_zig_targets.sh        # 三架构冻结资产（ZIG=...）
+python3 scripts/sync_xray_payload.py        # payload 镜像 + 确定性 bundle
+python3 scripts/build_canonical_manifest.py --check
+python3 scripts/verify_zig_distribution.py --commit <sha> --assets integrations/xray_bash_onekey/assets/zig \
+  --bundle integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz --sha-file /tmp/bundle.sha
 ```
 
-## 文档
+## 安装入口
 
-- [架构](./docs/ARCHITECTURE.md)
-- [安全模型](./docs/SECURITY_MODEL.md)
-- [使用说明](./docs/USAGE.md)
-- [发布门禁](./docs/RELEASE_GATES.md)
-- [项目记忆 / 状态](./PROJECT_MEMORY/01_CURRENT_STATE.md)
+在 Xray 主机上通过 Xray 的 Rill 子菜单（`9)`）或非交互参数安装：
+`--rill-agent`、`--rill-agent-status`、`--rill-agent-safe-disable`、
+`--rill-agent-verify`、`--rill-agent-uninstall`。安装走 Canonical Pin v2 校验
+的 native helper 链，详见 [docs/USAGE.md](./docs/USAGE.md)。
 
 ## 状态
 
-**RillML Xray Agent 0.1.0**（stable）。
-
-- 正式 Runtime、CLI、Agent、Root Policy、Observer、Apply、Manager/Verify 与安装校验均为静态 Zig 原生实现；最终用户无需安装 Python 或 Zig。`python/` 与 `tests/` 仅作为测试参考和构建期工具，不进入正式载荷。
-- 安装/升级使用随 Bundle 提供的三架构预编译入口；首次信任锚由外部不可变 Release checksum/pin 提供（`RILL_XRAY_AGENT_HELPER_FILE` + `RILL_XRAY_AGENT_HELPER_SHA256`），不使用 Bundle 内自证摘要。
-- `--impl python` / `RILL_AGENT_IMPL=python` 已明确拒绝（退出码 64/CLI 2）；回退请使用上一不可变 Bundle。
-- 默认 `observe-only`；Route Assist OFF；bounded auto OFF；本地运行（local-only）。
-- Docker 环境资格已完成（fresh 20/20、Debian 12 / Ubuntu 24.04 systemd PID1、five-mode、deterministic A/B、bootstrap delivery）。
-- 真实 bare-metal / VM 资格：**NOT RUN**（按 owner 发布政策推迟，未声称 PASS）。
-- 已知治理遗留：历史 public prompt orphan 对象保持 DEFERRED / STILL OPEN，不阻断 0.1.0。
-
-## 许可证
-
-[MIT](./LICENSE-MIT)
+**1.0.0**（stable）。历史决策与验收证据见
+[docs/full-zig/final-convergence.md](./docs/full-zig/final-convergence.md)。
