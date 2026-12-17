@@ -91,7 +91,7 @@ e207c37bfb59261282880220f21a672cbb374865c92f8058b2004b465927db58  docs/full-zig/
 83c6ae0d8308d74ed79be56269d8091ac9f5960dbb703935bf602934f6e2e325  docs/full-zig/evidence/a03-targeted-2026-12-16.json
 7eb1bb1e1187090ff5b3e0caa96d180da03bbf19a670c9c9a2dd40e4581f71d7  docs/full-zig/evidence/convergence-ci-145ffab.txt
 8998d497b7abaadac826fe53645c44ad84cd74361c91852624e19247a4fda4d5  docs/full-zig/evidence/convergence-soak-60m.json
-69de2c3df92a16ae4ee23fb44d5ee19aefa454bce43795affedb200825ec5023  docs/full-zig/final-convergence.md
+12a157d132ccc5eeed25fb9b50d8d94007bb820eceec358bc8f17cd145f28bc4  docs/full-zig/final-convergence.md
 1e66ccf41038c7ab4caecfe97584f12a6bdf0f726e96560a6d136aaa00316990  docs/full-zig/migration-ledger.json
 a488f1ebde65627d035ccb21a38f09160f1f6e6caafe257a7148e8c291e054be  docs/zig-native-rewrite.md
 73913fd42fd03a913a6a63c373e374ddec0458672fcc2b24ae4169fe030cee1e  docs/zig-rx-convergence-report.md
