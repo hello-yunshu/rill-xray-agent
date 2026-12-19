@@ -438,6 +438,11 @@ pub const RuntimeService = struct {
     fn txFeedback(c: ?*anyopaque, s: *util.Value) anyerror!op_mod.TxOutcome {
         const ctx: *FeedbackCtx = @ptrCast(@alignCast(c.?));
         const svc = ctx.svc;
+        // The transaction state and returned result live only for this
+        // request (operation.execute serializes them before the arena is
+        // released). Allocating them from the process allocator leaked the
+        // whole sanitized payload on every feedback call.
+        const ra = svc.reqAlloc();
         const did = util.getStr(ctx.body, "decisionId") orelse {
             ctx.diag.code = "contractViolation";
             ctx.diag.message = "missing decisionId";
@@ -473,16 +478,16 @@ pub const RuntimeService = struct {
             capability = util.getStr(tv, "capability") orelse util.getStr(ctx.body, "capability") orelse "";
             generation = util.getInt(tv, "modelGeneration") orelse util.getInt(ctx.body, "modelGeneration") orelse 0;
         }
-        var canonical = util.objAlloc(svc.alloc);
+        var canonical = util.objAlloc(ra);
         var bit = ctx.body.object.iterator();
         while (bit.next()) |be| try canonical.object.put(util.scratch(), be.key_ptr.*, be.value_ptr.*);
         try canonical.object.put(util.scratch(), "capability", .{ .string = capability });
         try canonical.object.put(util.scratch(), "modelGeneration", .{ .integer = generation });
-        const psha = try util.digestHex(svc.alloc, canonical);
+        const psha = try util.digestHex(ra, canonical);
         if (comp) |cv| {
             const existing = util.getStr(cv, "payloadSha256") orelse "";
             if (util.eql(existing, &psha)) {
-                var r = util.objAlloc(svc.alloc);
+                var r = util.objAlloc(ra);
                 try util.putStr(&r, "status", "idempotent");
                 try util.putBool(&r, "accepted", true);
                 return .{ .result = r, .idempotent = true };
@@ -498,7 +503,7 @@ pub const RuntimeService = struct {
                 return error.TxAbort;
             }
             if (util.eql(util.getStr(tv, "payloadHash") orelse "", &psha)) {
-                var r = util.objAlloc(svc.alloc);
+                var r = util.objAlloc(ra);
                 try util.putStr(&r, "status", "idempotent");
                 try util.putBool(&r, "accepted", true);
                 return .{ .result = r, .idempotent = true };
@@ -517,27 +522,27 @@ pub const RuntimeService = struct {
             }
         }
         const payload_meta = if (util.eql(capability, "doctor"))
-            payload.sanitizeDoctorFeedback(svc.alloc, canonical) catch {
+            payload.sanitizeDoctorFeedback(ra, canonical) catch {
                 ctx.diag.code = "contractViolation";
                 ctx.diag.message = "invalid doctor feedback payload";
                 return error.TxAbort;
             }
         else
-            payload.sanitizePayload(svc.alloc, canonical) catch {
+            payload.sanitizePayload(ra, canonical) catch {
                 ctx.diag.code = "contractViolation";
                 ctx.diag.message = "invalid feedback payload";
                 return error.TxAbort;
             };
-        var entry = util.objAlloc(svc.alloc);
+        var entry = util.objAlloc(ra);
         if (util.get(pv, "identity")) |ident| try util.put(&entry, "identity", ident);
         try util.put(&entry, "payloadMeta", payload_meta);
-        try util.putStr(&entry, "payloadSha256", try svc.alloc.dupe(u8, &psha));
+        try util.putStr(&entry, "payloadSha256", try ra.dupe(u8, &psha));
         try util.putInt(&entry, "acceptedAtEpochSeconds", util.nowSeconds());
-        try completed.put(svc.reqAlloc(), try svc.alloc.dupe(u8, did), entry);
+        try completed.put(ra, try ra.dupe(u8, did), entry);
         _ = pending.orderedRemove(did);
-        var mutations = util.arrAlloc(svc.alloc);
+        var mutations = util.arrAlloc(ra);
         while (completed.count() > @as(usize, @intCast(svc.state.max_completed))) {
-            var keys = std.array_list.Managed([]const u8).init(svc.alloc);
+            var keys = std.array_list.Managed([]const u8).init(ra);
             var kit = completed.iterator();
             while (kit.next()) |ke| try keys.append(ke.key_ptr.*);
             std.mem.sort([]const u8, keys.items, {}, struct {
@@ -548,13 +553,13 @@ pub const RuntimeService = struct {
             const evicted = keys.items[0];
             const ev = completed.get(evicted).?;
             _ = completed.orderedRemove(evicted);
-            var m = util.objAlloc(svc.alloc);
+            var m = util.objAlloc(ra);
             try util.putStr(&m, "type", "putClosedDecision");
-            const did_hash = try util.digestHex(svc.alloc, .{ .string = try svc.alloc.dupe(u8, evicted) });
-            try util.putStr(&m, "decisionIdHash", try svc.alloc.dupe(u8, &did_hash));
+            const did_hash = try util.digestHex(ra, .{ .string = try ra.dupe(u8, evicted) });
+            try util.putStr(&m, "decisionIdHash", try ra.dupe(u8, &did_hash));
             if (util.get(ev, "identity")) |ident| {
-                const ih = try util.digestHex(svc.alloc, ident);
-                try util.putStr(&m, "identityHash", try svc.alloc.dupe(u8, &ih));
+                const ih = try util.digestHex(ra, ident);
+                try util.putStr(&m, "identityHash", try ra.dupe(u8, &ih));
                 if (util.get(ident, "capability")) |capv| try util.put(&m, "capability", capv);
                 if (util.get(ident, "modelGeneration")) |g| try util.put(&m, "modelGeneration", g);
             }
@@ -562,7 +567,7 @@ pub const RuntimeService = struct {
             try util.put(&m, "closedAtEpochSeconds", util.get(ev, "acceptedAtEpochSeconds") orelse .null);
             try util.append(&mutations, m);
         }
-        var r = util.objAlloc(svc.alloc);
+        var r = util.objAlloc(ra);
         try util.putStr(&r, "status", "accepted");
         try util.putBool(&r, "accepted", true);
         try util.put(&r, "pendingLedgerMutations", mutations);
@@ -597,7 +602,7 @@ pub const RuntimeService = struct {
                 try s.object.put(util.scratch(), "mode", .{ .string = ctx.mode });
                 try s.object.put(util.scratch(), "routeAssistEnabled", .{ .bool = false });
                 try s.object.put(util.scratch(), "boundedAutoAllowed", .{ .bool = false });
-                var r = util.objAlloc(ctx.svc.alloc);
+                var r = util.objAlloc(ctx.svc.reqAlloc());
                 try util.putStr(&r, "mode", ctx.mode);
                 try util.put(&r, "routeStage", util.get(s.*, "routeStage") orelse .{ .string = "observe" });
                 return .{ .result = r };
@@ -726,7 +731,7 @@ pub const RuntimeService = struct {
                 const ctx: *Ctx = @ptrCast(@alignCast(c.?));
                 try s.object.put(util.scratch(), "routeStage", .{ .string = ctx.stage });
                 if (util.eql(ctx.stage, "auto")) try s.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
-                var r = util.objAlloc(ctx.svc.alloc);
+                var r = util.objAlloc(ctx.svc.reqAlloc());
                 try util.putStr(&r, "routeStage", ctx.stage);
                 return .{ .result = r };
             }
@@ -884,7 +889,7 @@ pub const RuntimeService = struct {
             g.consec = util.getInt(pol, "consecutiveRollbacks") orelse 0;
             g.fuse_limit = util.getInt(pol, "consecutiveRollbackFuseLimit") orelse 0;
             g.last_auto = util.getInt(pol, "lastAutoAtEpochSeconds") orelse 0;
-            g.fusible_open = !g.fuse_open;
+            g.fusible_open = fusibleOpen(g.fuse_open, g.fuse_ack, g.consec, g.fuse_limit);
             g.rate_limit_ok = g.mutations < g.max_per_hour;
             g.cooldown_ok = g.cooldown <= 0;
         }
@@ -1350,7 +1355,7 @@ pub const RuntimeService = struct {
                 const ctx: *Ctx = @ptrCast(@alignCast(c.?));
                 const now = util.nowSeconds();
                 try st.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .{ .integer = now });
-                var r = util.objAlloc(ctx.svc.alloc);
+                var r = util.objAlloc(ctx.svc.reqAlloc());
                 try util.putInt(&r, "autoConfirmedAtEpochSeconds", now);
                 return .{ .result = r };
             }
@@ -1506,6 +1511,12 @@ pub const RuntimeService = struct {
     }
 };
 
+/// Mirror AutoPolicy.evaluate's fuse semantics: an open fuse blocks only
+/// until acknowledged, and the consecutive-rollback limit blocks regardless.
+fn fusibleOpen(fuse_open: bool, fuse_ack: bool, consecutive: i64, limit: i64) bool {
+    return (!fuse_open or fuse_ack) and consecutive < limit;
+}
+
 fn inList(list: []const []const u8, value: []const u8) bool {
     for (list) |x| if (util.eql(x, value)) return true;
     return false;
@@ -1553,4 +1564,11 @@ pub fn uuid4(alloc: Allocator) ![]u8 {
 fn shortUuid(alloc: Allocator) ![]u8 {
     const u = try uuid4(alloc);
     return alloc.dupe(u8, u[0..8]);
+}
+
+test "acknowledged fuse reopens root-policy auto gating" {
+    try std.testing.expect(fusibleOpen(false, false, 0, 2));
+    try std.testing.expect(!fusibleOpen(true, false, 0, 2));
+    try std.testing.expect(fusibleOpen(true, true, 0, 2));
+    try std.testing.expect(!fusibleOpen(false, false, 2, 2));
 }

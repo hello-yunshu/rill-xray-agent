@@ -1,3 +1,8 @@
+> **Historical record (RX-FINAL, 2026-12-15).** The binary digests, entrypoint
+> count and Python/Apply status quoted below describe the convergence point at
+> that date and are superseded by the native 1.0.0 identity in
+> `docs/RELEASE_GATES.md` and `CANONICAL_MANIFEST.json`.
+
 # Zig 原生实现最终验收报告（RX-FINAL-01～06）
 
 状态：**READY（停在 ready-to-merge）**。全部必需门禁通过，未合并、未打 Tag、未发 Release、

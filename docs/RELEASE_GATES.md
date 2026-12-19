@@ -2,8 +2,9 @@
 
 ## 1.0.0 (Stable) — qualified; no remaining mandatory blocker
 
-Current frozen production identity on `main`
-(`cb84023a58893f61abfdce878ba3a43c52dbb666`):
+Current frozen production identity on `main` / tag `v1.0.0`
+(`6ccf88fd1eece5bfeedd94916c22501fbbdd6ce1`; the native payload was built at
+`d97cf0c1f105490d5a6f728587ac67e2a79cc91b`, followed by docs-only commits):
 
 - bundle sha256 `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`
 - canonical manifest digest `82692609553ca32eeee373759fab80f9a5a055721c92b6b29aaef55ccc5d96e8`
@@ -12,12 +13,13 @@ Current frozen production identity on `main`
   `aarch64-linux-musl` and `arm-linux-musleabihf` (10 ELF entrypoints per
   target); the Python implementation is retired.
 
-The `14371ba7d078…` bundle in `qualification/README.md` and the CHANGELOG
-1.0.0 entry is the historical August 2026 qualification subject for the retired
-Python implementation; it is not the current production identity. `VERSION`
-remains `1.0.0`.
+The `14371ba7d078…` bundle recorded in `qualification/QUALIFICATION_SUBJECT.json`
+and `qualification/README.md` is the historical August 2026 qualification
+subject for the retired Python implementation; it is not the current production
+identity. The CHANGELOG 1.0.0 entry records the current native bundle
+`d8d09d26…`. `VERSION` remains `1.0.0`.
 
-Mandatory gates (verified on exact `main` `cb84023`, Docker systemd-PID1 scope):
+Mandatory gates (verified on the production commit `d97cf0c` / docs tag `6ccf88f`, Docker systemd-PID1 scope):
 
 - exact release-byte source gates (`run_all_checks`, native test suite,
   canonical manifest / package sums / package tree verification, shellcheck,
@@ -36,7 +38,8 @@ Mandatory gates (verified on exact `main` `cb84023`, Docker systemd-PID1 scope):
   - QEMU install+IPC (aarch64, armv7) — PASS (user-mode; not full ARM
     systemd PID1)
 - Xray downstream: `RILL_CANONICAL_PIN.json` on
-  `hello-yunshu/Xray_bash_onekey` main matches `cb84023` (bundle `d8d09d26…`,
+  `hello-yunshu/Xray_bash_onekey` main matches the canonical manifest built at
+  `d97cf0c` (bundle `d8d09d26…`,
   canonical digest `82692609…`, native helper digests included). Xray
   Test Install / release-gate umbrella, five-mode matrix, upgrade and
   deterministic A/B evidence is recorded in `docs/full-zig/final-convergence.md`;

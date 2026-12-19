@@ -103,7 +103,8 @@ TRIPLE=$(host_triple)
 if [[ -z "${RILL_XRAY_AGENT_HELPER_FILE:-}" && -z "${RILL_XRAY_AGENT_INSTALL_HELPER:-}" ]]; then
     helper_candidate="/repo/integrations/xray_bash_onekey/assets/zig/$TRIPLE/bin/rill-xray-agent-install"
     if [[ -x "$helper_candidate" ]]; then
-        export RILL_XRAY_AGENT_INSTALL_HELPER="$helper_candidate"
+        export RILL_XRAY_AGENT_HELPER_FILE="$helper_candidate"
+        export RILL_XRAY_AGENT_HELPER_SHA256="$(sha256sum "$helper_candidate" | awk '{print $1}')"
     fi
 fi
 

@@ -112,8 +112,14 @@ pub const AutoPolicy = struct {
     integrity_valid: bool = true,
     corrupt_reason: ?[]const u8 = null,
     state: util.Value,
+    mutex: util.Mutex = .{},
 
     pub fn load(alloc: Allocator, path: []const u8, config: AutoConfig, now: ?i64) !AutoPolicy {
+        // Every field of the long-lived state must be owned by `alloc` (the
+        // process allocator). A request arena installed by the caller must not
+        // leak into state that outlives the request.
+        const prev = util.setScratch(alloc);
+        defer _ = util.setScratch(prev);
         var self = AutoPolicy{
             .alloc = alloc,
             .path = try alloc.dupe(u8, path),
@@ -173,18 +179,18 @@ pub const AutoPolicy = struct {
             var it = lbr.object.iterator();
             while (it.next()) |e| if (!util.isInt(e.value_ptr.*)) return self.corrupt("policy lastByRecommendation values must be integers");
         }
-        var out = try util.clone(util.scratch(), v);
+        var out = try util.clone(self.alloc, v);
         const processed = util.get(out, "processedOutcomes");
         if (processed == null or processed.? == .null) {
-            var po = util.objAlloc(util.scratch());
-            try util.put(&po, "applied", util.objAlloc(util.scratch()));
-            try util.put(&po, "rolledBack", util.objAlloc(util.scratch()));
-            try out.object.put(util.scratch(), "processedOutcomes", po);
+            var po = util.objAlloc(self.alloc);
+            try util.put(&po, "applied", util.objAlloc(self.alloc));
+            try util.put(&po, "rolledBack", util.objAlloc(self.alloc));
+            try out.object.put(self.alloc, "processedOutcomes", po);
         } else if (!validProcessed(processed.?)) {
             return self.corrupt("policy processedOutcomes must be a dict of kind -> {outcomeId: epoch}");
         }
         if (out.object.getPtr("fuseOpenedAtEpochSeconds") == null) {
-            try out.object.put(util.scratch(), "fuseOpenedAtEpochSeconds", .null);
+            try out.object.put(self.alloc, "fuseOpenedAtEpochSeconds", .null);
         }
         return out;
     }
@@ -201,6 +207,8 @@ pub const AutoPolicy = struct {
     }
 
     pub fn snapshot(self: *AutoPolicy, alloc: Allocator) !util.Value {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         const now = self.clock();
         const last_auto = util.getInt(self.state, "lastAutoAtEpochSeconds") orelse 0;
         const remaining: i64 = if (last_auto == 0) 0 else @max(0, self.config.global_cooldown - (now - last_auto));
@@ -232,6 +240,8 @@ pub const AutoPolicy = struct {
     };
 
     pub fn evaluate(self: *AutoPolicy, alloc: Allocator, recommendation_id: []const u8) !Decision {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         var blocked = std.array_list.Managed([]const u8).init(alloc);
         if (!self.integrity_valid) {
             try blocked.append("policy_corrupt");
@@ -249,16 +259,14 @@ pub const AutoPolicy = struct {
         const last_auto = util.getInt(self.state, "lastAutoAtEpochSeconds") orelse 0;
         if (last_auto != 0 and now - last_auto < self.config.global_cooldown)
             try blocked.append("auto_global_cooldown");
-        // Prune the rolling window (Python mutates in-memory here).
-        if (self.state.object.getPtr("mutationTimes")) |mt| {
-            var kept = util.arrAlloc(util.scratch());
-            for (mt.array.items) |t| {
-                if (now - (util.parseI64(t) orelse 0) < 3600) try kept.array.append(t);
-            }
-            mt.* = kept;
-        }
+        // Read-only count of the rolling window: a status/evaluate call must
+        // never mutate long-lived state or allocate into the request arena.
         var count: i64 = 0;
-        if (util.get(self.state, "mutationTimes")) |mt| count = @intCast(mt.array.items.len);
+        if (util.get(self.state, "mutationTimes")) |mt| {
+            for (mt.array.items) |t| {
+                if (now - (util.parseI64(t) orelse 0) < 3600) count += 1;
+            }
+        }
         if (count >= self.config.max_mutations_per_hour) try blocked.append("auto_rate_limited");
         if ((util.getInt(self.state, "consecutiveRollbacks") orelse 0) >= self.config.fuse_limit)
             try blocked.append("fusible_closed");
@@ -277,7 +285,11 @@ pub const AutoPolicy = struct {
     }
 
     pub fn recordApply(self: *AutoPolicy, recommendation_id: []const u8, outcome_id: ?[]const u8) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         try self.requireValid();
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         const now = self.clock();
         const applied = try self.processedKind("applied");
         if (outcome_id) |oid| {
@@ -302,7 +314,11 @@ pub const AutoPolicy = struct {
     }
 
     pub fn recordRollback(self: *AutoPolicy, outcome_id: ?[]const u8) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         try self.requireValid();
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         const now = self.clock();
         const rolled = try self.processedKind("rolledBack");
         if (outcome_id) |oid| {
@@ -320,7 +336,11 @@ pub const AutoPolicy = struct {
     }
 
     pub fn acknowledgeFuse(self: *AutoPolicy, acknowledged: bool) !void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
         try self.requireValid();
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         if (acknowledged and (util.getBool(self.state, "fuseOpen") orelse false)) {
             try self.state.object.put(util.scratch(), "fuseAcknowledged", .{ .bool = true });
             try self.state.object.put(util.scratch(), "consecutiveRollbacks", .{ .integer = 0 });
@@ -331,11 +351,11 @@ pub const AutoPolicy = struct {
     }
 
     fn persist(self: *AutoPolicy) !void {
+        // Callers hold `mutex` and have installed `self.alloc` as the scratch
+        // allocator, so every node in `self.state` is process-owned. Never
+        // clone from the request arena here: that would leave long-lived state
+        // pointing at a frame released when the request ends.
         fs.writeJson(self.alloc, self.path, self.state, 0o600) catch return error.Io;
-        // Detach the persisted value from the request arena (if one is
-        // installed): long-lived policy state must not point into a frame that
-        // is released when the request ends.
-        self.state = util.clone(util.scratch(), self.state) catch return error.Io;
     }
 };
 
@@ -376,6 +396,8 @@ pub const RootExecutionPolicy = struct {
     auto: AutoPolicy,
 
     pub fn load(alloc: Allocator, root_dir: ?[]const u8, now: ?i64, config: AutoConfig) !RootExecutionPolicy {
+        const prev = util.setScratch(alloc);
+        defer _ = util.setScratch(prev);
         const dir = root_dir orelse util.getenv("RILL_ROOT_POLICY_DIR") orelse DEFAULT_ROOT_DIR;
         const ppath = try std.fmt.allocPrint(alloc, "{s}/execution-policy.json", .{dir});
         const lpath = try std.fmt.allocPrint(alloc, "{s}/auto-execution-ledger.json", .{dir});
@@ -436,7 +458,7 @@ pub const RootExecutionPolicy = struct {
         if (epoch_val < 0) return self.corrupt("execution policy executionEpoch invalid");
         if (!inList(&MODES, util.getStr(v, "mode") orelse "")) return self.corrupt("execution policy mode invalid");
         if (!inList(&ROUTE_STAGES, util.getStr(v, "routeStage") orelse "")) return self.corrupt("execution policy routeStage invalid");
-        return try util.clone(util.scratch(), v);
+        return try util.clone(self.alloc, v);
     }
 
     pub fn integrity(self: *RootExecutionPolicy) bool {
@@ -472,14 +494,18 @@ pub const RootExecutionPolicy = struct {
     }
 
     fn persistPolicy(self: *RootExecutionPolicy) !void {
+        // Mutations install `self.alloc` as the scratch allocator; the
+        // persistent policy object is process-owned and never cloned from a
+        // request arena.
         fs.writeJson(self.alloc, self.policy_path, self.policy, 0o600) catch return error.Io;
-        self.policy = util.clone(util.scratch(), self.policy) catch return error.Io;
     }
 
     pub fn setMode(self: *RootExecutionPolicy, new_mode: []const u8) !bool {
         if (!inList(&MODES, new_mode)) return error.IllegalArgument;
         try self.requireValid();
         if (util.eql(self.mode(), new_mode)) return false;
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         try self.policy.object.put(util.scratch(), "mode", .{ .string = new_mode });
         try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.persistPolicy();
@@ -490,6 +516,8 @@ pub const RootExecutionPolicy = struct {
         if (!inList(&ROUTE_STAGES, stage)) return error.IllegalArgument;
         try self.requireValid();
         if (util.eql(self.routeStage(), stage)) return false;
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         try self.policy.object.put(util.scratch(), "routeStage", .{ .string = stage });
         try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.persistPolicy();
@@ -498,6 +526,8 @@ pub const RootExecutionPolicy = struct {
 
     pub fn safeDisable(self: *RootExecutionPolicy) !bool {
         try self.requireValid();
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         var changed = false;
         if (!util.eql(self.mode(), "safe-disabled")) {
             try self.policy.object.put(util.scratch(), "mode", .{ .string = "safe-disabled" });
@@ -513,6 +543,8 @@ pub const RootExecutionPolicy = struct {
     pub fn setAutoConfirmed(self: *RootExecutionPolicy, confirmed: bool) !bool {
         try self.requireValid();
         if (self.isAutoConfirmed() == confirmed) return false;
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         try self.policy.object.put(util.scratch(), "autoConfirmed", .{ .bool = confirmed });
         if (confirmed) {
             try self.policy.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .{ .integer = self.clock() });
@@ -526,6 +558,8 @@ pub const RootExecutionPolicy = struct {
 
     pub fn resetPolicy(self: *RootExecutionPolicy) !void {
         try self.requireValid();
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         try self.policy.object.put(util.scratch(), "executionEpoch", .{ .integer = self.epoch() + 1 });
         try self.policy.object.put(util.scratch(), "autoConfirmed", .{ .bool = false });
         try self.policy.object.put(util.scratch(), "autoConfirmedAtEpochSeconds", .null);
@@ -537,6 +571,8 @@ pub const RootExecutionPolicy = struct {
     /// acknowledged flag actually changes.
     pub fn acknowledgeFuse(self: *RootExecutionPolicy, acknowledged: bool) !void {
         try self.requireValid();
+        const prev = util.setScratch(self.alloc);
+        defer _ = util.setScratch(prev);
         const before = try self.auto.snapshot(self.alloc);
         try self.auto.acknowledgeFuse(acknowledged);
         const after = try self.auto.snapshot(self.alloc);
@@ -740,4 +776,41 @@ pub fn planFacts(plan: util.Value, now: i64, current_generation: i64, current_co
     f.config_hash_match = sha.len > 0 and util.eql(sha, current_config_sha);
     if (current_epoch) |e| f.execution_epoch_valid = e >= 0;
     return f;
+}
+
+test "auto policy state survives request arena release and fuse ack reopens" {
+    var proc_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer proc_arena.deinit();
+    const proc = proc_arena.allocator();
+    var tmp = util.TestTmp.init("auto-policy") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const path = try std.fmt.allocPrint(proc, "{s}/auto.json", .{tmp.pathBuf()});
+    var pol = try AutoPolicy.load(proc, path, .{}, 1700000000);
+    {
+        var req_arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer req_arena.deinit();
+        const prev = util.setScratch(req_arena.allocator());
+        defer _ = util.setScratch(prev);
+        try pol.recordApply("rec-1", null);
+        _ = try pol.evaluate(req_arena.allocator(), "rec-1");
+    }
+    // The request arena is gone: reading the long-lived state must still be
+    // valid (previously it pointed into the released arena).
+    const snap = try pol.snapshot(proc);
+    try std.testing.expectEqualStrings("valid", util.getStr(snap, "integrity").?);
+    try std.testing.expect(util.getBool(snap, "canAutoApply").?);
+
+    try pol.recordRollback(null);
+    try pol.recordRollback(null);
+    const blocked = try pol.evaluate(proc, "rec-x");
+    var saw_fuse = false;
+    for (blocked.blocked.items) |b| if (util.eql(b, "fusible_closed")) {
+        saw_fuse = true;
+    };
+    try std.testing.expect(saw_fuse);
+    try pol.acknowledgeFuse(true);
+    const after = try pol.evaluate(proc, "rec-x");
+    for (after.blocked.items) |b| try std.testing.expect(!util.eql(b, "fusible_closed"));
+    const snap2 = try pol.snapshot(proc);
+    try std.testing.expect(util.getBool(snap2, "fuseAcknowledged").?);
 }

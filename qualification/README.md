@@ -1,11 +1,24 @@
-# 2026-08-12 1.0.0 frozen production qualification (subject v2)
+# Historical qualification evidence (August 2026 Python subject)
 
-Qualification of the frozen 1.0.0 production subject; the Rill commit recorded
-here is the canonical payload commit the Xray workflow pin points at, NOT a
-running docs HEAD. All production logs in this directory
+> **Status: historical / superseded.** The logs and
+> `QUALIFICATION_SUBJECT.json` in this directory belong to the **August 2026
+> Python implementation** (bundle `14371ba7d078…`). They are retained as
+> provenance and are **not** the current native 1.0.0 production identity.
+> The current native 1.0.0 identity is bundle `d8d09d262048…`, canonical
+> manifest digest `82692609553c…`, source digest `382c2036…`; see
+> `docs/RELEASE_GATES.md` and
+> `integrations/xray_bash_onekey/CANONICAL_MANIFEST.json`.
+>
+> The deterministic generator now targets the static-Zig native harness
+> (`scripts/run_native_tests.py`, `zig/src/tests*.zig`, boundary/soak drivers).
+> `QUALIFICATION_SUBJECT.json` has deliberately not been rewritten by this
+> audit because no new Docker/real-host qualification was run for the candidate
+> branch; a future qualification run may regenerate it with `--write`.
+
+The August 2026 logs in this directory
 (`debian12-pid1-1.0.0.log`, `ubuntu2404-pid1-1.0.0.log`, `bootstrap-1.0.0.log`,
 `upgrade-v010-1.0.0.log`, `deterministic-A/B.sha256`) were produced on fresh
-systemd-PID1 containers against the frozen 1.0.0 tree. All qualification is
+systemd-PID1 containers against the retired Python tree. All qualification is
 Docker-only.
 
 ## Frozen heads (executedAt metadata; not part of the subjectId)
@@ -24,9 +37,9 @@ Docker-only.
   (sha256 of the canonically-serialized subject minus subjectId AND
   minus executedAt, so evidence-only commits do not mint new subjects)
 - production tree `b1b4f59c86025f3df0252dbcf3364ded3dd64610008ddf611a985c6d50c1fab9`
-  (computed by the committed generator over VERSION, bin/, config/, python/,
-  schemas/, systemd/ — supported Portable Python surface only; Native Rust
-  crates/Cargo.toml excluded, nativeRuntimeSupported=false)
+  (historical Python subject; the current generator covers VERSION, bin/,
+  config/, schemas/, systemd/, zig/src, zig/build.zig and the three native
+  payloads — no Python runtime surface)
 - harness `rillHarnessSha256 793adf48c2…` / `xrayHarnessSha256 483eb97962…` /
   `qualificationHarnessSha256 4a8c749e9b…`
   (explicit committed file sets, documented deterministic fileset digest)
@@ -69,4 +82,5 @@ Scope note: Docker-only. None of these logs claim bare-metal coverage.
 - `bootstrap-1.0.0.log` — bootstrap delivery smoke
 - `upgrade-v010-1.0.0.log` — v0.1.0 -> 1.0.0 -> rollback
 - `deterministic-A.sha256`, `deterministic-B.sha256` — deterministic A/B
-- `QUALIFICATION_SUBJECT.json` — subject pinned (generator-verified)
+- `QUALIFICATION_SUBJECT.json` — historical Python subject pinned; not the
+  current native identity (see the status note above)

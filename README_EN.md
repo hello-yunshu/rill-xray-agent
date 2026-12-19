@@ -63,7 +63,7 @@ runtime; see [docs/TEST_MIGRATION.md](./docs/TEST_MIGRATION.md).
 Xray_bash_onekey:
 
 ```bash
-python3 scripts/build_zig_targets.sh        # three-arch frozen assets (ZIG=...)
+bash scripts/build_zig_targets.sh        # three-arch frozen assets (ZIG=...)
 python3 scripts/sync_xray_payload.py        # payload mirrors + deterministic bundle
 python3 scripts/build_canonical_manifest.py --check
 python3 scripts/verify_zig_distribution.py --commit <sha> --assets integrations/xray_bash_onekey/assets/zig \
