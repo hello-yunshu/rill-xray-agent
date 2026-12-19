@@ -1,6 +1,6 @@
 {
-  "bundleSha256": "2a5edaf9735e6d58d561d90fe345f2971c45ff1fd11c7929daf9014464d7db1c",
-  "canonicalDigest": "058a8dc3a261c68fd3a9f4c4ce35b2a4f0d7083786b6be2ef81e31dfec31ddae",
+  "bundleSha256": "acc3c7a5991d6eb24f6f51b90646de60603ddc818cc2889fa1c23b3c1712ed6f",
+  "canonicalDigest": "0b84cd0cf617f46491761a2d37f6131ddd41dd8bb78e931744badc77740792dd",
   "files": {
     "native/zig/aarch64-linux-musl/SHA256SUMS": "fbd714c81c2db8cf8a57546cdecd3e45cad2c5d626f75166e6a98f7e3fcda6a1",
     "native/zig/aarch64-linux-musl/bin/rill-xray-agent": "ea76cf0fc5ce9bf0ab28f766b6be8a3eca89a5cbdfd72c8d352954a8c28274f9",
@@ -13,7 +13,7 @@
     "native/zig/aarch64-linux-musl/bin/rill-xray-agent-rillml": "f1a9faf63694e2c03461d94f50b9e8189909cf65ba312cb510d34685020e58e1",
     "native/zig/aarch64-linux-musl/bin/rill-xray-agent-root-policy": "1d5bbfa4e4b0daa7ebcf838e634f5d696a2f6c565514b332bc5d48689aa8a1f8",
     "native/zig/aarch64-linux-musl/bin/rill-xray-agent-runtime": "1c7b992453879334e68b52d756a66dc52f7b20e31b397d91c47f98543b02a608",
-    "native/zig/aarch64-linux-musl/manifest.json": "10283240be731bbb6cb6c1df58e5e8842392621a96f7de063bd27c8a05e67ada",
+    "native/zig/aarch64-linux-musl/manifest.json": "f528bc06a3257e0c9008b01502b680f115c549fde901473b568ab44337b15905",
     "native/zig/arm-linux-musleabihf/SHA256SUMS": "83657ad6efbf550c02546184b67852d044aa583c238ea4eb8c531a258c5b9b63",
     "native/zig/arm-linux-musleabihf/bin/rill-xray-agent": "9e58f8b40bcb1d78635705940cbe05a2dd99017cb4bf7414020d9bf17c64f85b",
     "native/zig/arm-linux-musleabihf/bin/rill-xray-agent-agent": "410064c18103b473b25a16e48a787985f69cbee76d749583c25fa3211ff23f25",
@@ -25,7 +25,7 @@
     "native/zig/arm-linux-musleabihf/bin/rill-xray-agent-rillml": "526ae20d515fb7f1732430bb584bf582e5db807eccc00630c74c5c705e3fd9ff",
     "native/zig/arm-linux-musleabihf/bin/rill-xray-agent-root-policy": "dee613651879140268825ee163b77bd99f47da000d3be461a10d0e7b3940146d",
     "native/zig/arm-linux-musleabihf/bin/rill-xray-agent-runtime": "742ed19f37c0b29aeb03e170324e12991c57e3ac4777f3cf9d9dea2032bb5234",
-    "native/zig/arm-linux-musleabihf/manifest.json": "fa3222461a44f6526fb8aa290c6438af21b29e9f6afbbda478d5381e87d9931b",
+    "native/zig/arm-linux-musleabihf/manifest.json": "5a72fff91f3b8872475aaf23faf514b813ba67a5290761869e64e11777899a11",
     "native/zig/x86_64-linux-musl/SHA256SUMS": "3928da7ce3d52be0b8b96ce3dbcccbfb919a46e7319aa043b80f519bbd1e3952",
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent": "f27df45bf8f268e6aa93d6cd8784dda5eb187de8a10b5ff313b20b56e5c57b72",
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent-agent": "4664fbbe1199f4ef1cc27753185e6386b5af7dc124a97743b20257346076f238",
@@ -37,8 +37,8 @@
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent-rillml": "30ebf792e1407b9e3a14d74e28d7f02815f34c7d8f0444263e64dfafb03624a3",
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent-root-policy": "89d2cd675bc9fe5eb946c0c27cb2a773748fbb0cca249f3eb920ed1d297dd8d1",
     "native/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime": "d364fb0017bcebc012ba8d99e658580d7fd2f6e7c9dbf007376c693b85a8ec8b",
-    "native/zig/x86_64-linux-musl/manifest.json": "3489675d0654b175381d3e5ded6089ab1c88047aa61938fabfb59be2efb61e40",
-    "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz": "2a5edaf9735e6d58d561d90fe345f2971c45ff1fd11c7929daf9014464d7db1c",
+    "native/zig/x86_64-linux-musl/manifest.json": "d478788b066492b1cd9488680b1fbc0db25a999317499964f46b965ff1eb8fc1",
+    "repository_files/assets/rill-xray-agent-xray-bundle.tar.gz": "acc3c7a5991d6eb24f6f51b90646de60603ddc818cc2889fa1c23b3c1712ed6f",
     "repository_files/rill_payload/PROVENANCE/upstream.json": "e502a50d88b69fafa0809e0bdff97f914630e0533128d942f9e489e3a3d18f74",
     "repository_files/rill_payload/config/default.json": "a4987190e0f268f2e16fbd66d8b35728a308aec0465fe1ec04ec7d746c4c49cc",
     "repository_files/rill_payload/share/release-capabilities.json": "963ad21867cdf2cee47f8b0de41cacc55de162753928f2244c98b031f412f4be",
@@ -91,7 +91,7 @@
   },
   "nativePayloads": {
     "aarch64-linux-musl": {
-      "buildCommit": "",
+      "buildCommit": "729a893453cc6c1b13557ea095a9bfd6df5ac03e",
       "files": {
         "rill-xray-agent": "ea76cf0fc5ce9bf0ab28f766b6be8a3eca89a5cbdfd72c8d352954a8c28274f9",
         "rill-xray-agent-agent": "289b7b8653abbb0d76a5693c2423faa63d18bc8446e603e6e42b44723d790438",
@@ -107,7 +107,7 @@
       "sourceSha256": "851db2037cffb2a08df3e94bed2c7096076cea7223cb3350125fb450e0eace15"
     },
     "arm-linux-musleabihf": {
-      "buildCommit": "",
+      "buildCommit": "729a893453cc6c1b13557ea095a9bfd6df5ac03e",
       "files": {
         "rill-xray-agent": "9e58f8b40bcb1d78635705940cbe05a2dd99017cb4bf7414020d9bf17c64f85b",
         "rill-xray-agent-agent": "410064c18103b473b25a16e48a787985f69cbee76d749583c25fa3211ff23f25",
@@ -123,7 +123,7 @@
       "sourceSha256": "851db2037cffb2a08df3e94bed2c7096076cea7223cb3350125fb450e0eace15"
     },
     "x86_64-linux-musl": {
-      "buildCommit": "",
+      "buildCommit": "729a893453cc6c1b13557ea095a9bfd6df5ac03e",
       "files": {
         "rill-xray-agent": "f27df45bf8f268e6aa93d6cd8784dda5eb187de8a10b5ff313b20b56e5c57b72",
         "rill-xray-agent-agent": "4664fbbe1199f4ef1cc27753185e6386b5af7dc124a97743b20257346076f238",

@@ -5,7 +5,7 @@
   "zigVersion": "0.17.1",
   "optimize": "ReleaseSafe",
   "linkage": "static",
-  "buildCommit": "",
+  "buildCommit": "729a893453cc6c1b13557ea095a9bfd6df5ac03e",
   "sourceSha256": "851db2037cffb2a08df3e94bed2c7096076cea7223cb3350125fb450e0eace15",
   "files": [
     {
