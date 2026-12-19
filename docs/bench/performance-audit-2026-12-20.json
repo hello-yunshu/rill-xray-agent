@@ -101,104 +101,104 @@
   },
   "candidate": {
     "benchmark": {
-      "binaryBytes": 1027944,
-      "binarySha256": "28e1b89b7b3997f30164a880f6b4bf3a70e5a4a8ca8915e163e776e5eb46d691",
+      "binaryBytes": 1028584,
+      "binarySha256": "cb38ae5518bb8809193a1335721ba926d33cb331ce204314d1dd403ae2581461",
       "feedbackElapsedMs": {
-        "max": 7245.3,
-        "median": 7106.9,
-        "min": 7036.0,
+        "max": 6919.1,
+        "median": 6766.0,
+        "min": 6664.9,
         "trials": [
-          7134.2,
-          7089.0,
-          7036.0,
-          7106.9,
-          7245.3
+          6919.1,
+          6697.2,
+          6766.0,
+          6664.9,
+          6790.6
         ]
       },
       "feedbackRssGrowthKb": {
-        "max": 5416,
-        "median": 2056,
-        "min": 288,
+        "max": 10572,
+        "median": 292,
+        "min": 292,
         "trials": [
-          288,
-          5416,
-          288,
-          2056,
-          3524
+          292,
+          292,
+          1108,
+          292,
+          10572
         ]
       },
       "firstHealthMs": {
-        "max": 1.5229,
-        "median": 1.3718,
-        "min": 1.3041,
+        "max": 1.4458,
+        "median": 1.2897,
+        "min": 1.2663,
         "trials": [
-          1.3041,
-          1.398,
-          1.3487,
-          1.3718,
-          1.5229
+          1.4458,
+          1.2663,
+          1.2702,
+          1.3414,
+          1.2897
         ]
       },
       "healthP50Ms": {
-        "max": 1.2104,
-        "median": 1.1919,
-        "min": 1.1769,
+        "max": 1.4207,
+        "median": 1.2002,
+        "min": 1.1917,
         "trials": [
-          1.1886,
-          1.2068,
-          1.1769,
-          1.1919,
-          1.2104
+          1.4207,
+          1.1941,
+          1.1917,
+          1.2002,
+          1.2002
         ]
       },
       "healthP95Ms": {
-        "max": 1.4271,
-        "median": 1.335,
-        "min": 1.2832,
+        "max": 1.5533,
+        "median": 1.4008,
+        "min": 1.3361,
         "trials": [
-          1.4271,
-          1.3677,
-          1.2832,
-          1.3142,
-          1.335
+          1.5533,
+          1.4374,
+          1.3361,
+          1.3668,
+          1.4008
         ]
       },
       "idleRssKb": {
-        "max": 5368,
-        "median": 5368,
-        "min": 5368,
+        "max": 5364,
+        "median": 5364,
+        "min": 5364,
         "trials": [
-          5368,
-          5368,
-          5368,
-          5368,
-          5368
+          5364,
+          5364,
+          5364,
+          5364,
+          5364
         ]
       },
       "startupMs": {
-        "max": 7.446,
-        "median": 6.867,
-        "min": 6.692,
+        "max": 7.714,
+        "median": 6.966,
+        "min": 6.748,
         "trials": [
-          6.804,
-          7.446,
-          6.692,
-          6.981,
-          6.867
+          7.714,
+          6.839,
+          6.748,
+          7.525,
+          6.966
         ]
       }
     },
-    "bundleBytes": 7978184,
-    "bundleSha256": "988f32886ec86a9579b1957f9b3f386967de35fc5d477372a333f809bf3b9f28",
+    "bundleBytes": 7972064,
+    "bundleSha256": "a4388b56ef18dcb4f3140a6ccb62621ea8442f00dae86486699928644d426182",
     "coldBuildThreeTargetsWallSeconds": 295.067,
     "coldBuildX86WallSeconds": 171.248,
     "payloadBytesByTarget": {
-      "aarch64-linux-musl": 5364088,
-      "arm-linux-musleabihf": 6053352,
-      "x86_64-linux-musl": 6587640
+      "aarch64-linux-musl": 5366136,
+      "arm-linux-musleabihf": 6055720,
+      "x86_64-linux-musl": 6589944
     },
-    "payloadTotalBytes": 18005080,
-    "subject": "candidate branch trae/agent-23406c5f38a29615 (source/build commit 767da107a9428e025e657e898ee2d23e5cf55785)"
+    "payloadTotalBytes": 18011800,
+    "subject": "candidate branch trae/agent-23406c5f38a29615 (source/build commit 56af10e9d2cab0ca8f4ca187a6023c292d672b92)"
   },
   "changes": [
     "ReleaseSafe production binaries now strip DWARF/symbol tables (safety checks retained).",

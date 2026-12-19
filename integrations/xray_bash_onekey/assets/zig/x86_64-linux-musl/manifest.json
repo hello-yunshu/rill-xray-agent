@@ -5,8 +5,8 @@
   "zigVersion": "0.17.1",
   "optimize": "ReleaseSafe",
   "linkage": "static",
-  "buildCommit": "767da107a9428e025e657e898ee2d23e5cf55785",
-  "sourceSha256": "36429988a42e93906e23ff3ba0fc54742b6503021f4eaf9ac14d1ed7900b6cb1",
+  "buildCommit": "56af10e9d2cab0ca8f4ca187a6023c292d672b92",
+  "sourceSha256": "b08aa20484ee48fbdb375980acce5385062f702ac8a048136aeccdfd74d3ab28",
   "files": [
     {
       "name": "rill-xray-agent",
@@ -20,8 +20,8 @@
     },
     {
       "name": "rill-xray-agent-apply",
-      "bytes": 780592,
-      "sha256": "49ed41e977ae16bebb7e78696237d7efafea0f2009076f912074c35f2907c138"
+      "bytes": 781744,
+      "sha256": "3447b79b248e7395314bb3ab9254e3994f18dacd08617b68c4b60975b2c5a1d9"
     },
     {
       "name": "rill-xray-agent-auto-evaluate",
@@ -50,13 +50,13 @@
     },
     {
       "name": "rill-xray-agent-root-policy",
-      "bytes": 587752,
-      "sha256": "0c3f6065edbd751ad58bfa6604d197a38352d8947c34d43001b0228c83625d46"
+      "bytes": 588264,
+      "sha256": "7a7a1160ecd381a61440c2e5d714f87d15c514397eec635b49e1d6705a3545e5"
     },
     {
       "name": "rill-xray-agent-runtime",
-      "bytes": 1027944,
-      "sha256": "28e1b89b7b3997f30164a880f6b4bf3a70e5a4a8ca8915e163e776e5eb46d691"
+      "bytes": 1028584,
+      "sha256": "cb38ae5518bb8809193a1335721ba926d33cb331ce204314d1dd403ae2581461"
     }
   ]
 }

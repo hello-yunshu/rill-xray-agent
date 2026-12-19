@@ -55,11 +55,11 @@ Mandatory gates (verified on the production commit `d97cf0c` / docs tag `6ccf88f
 The audit fixes live on `trae/agent-23406c5f38a29615` and are **not tagged or
 released**. The `v1.0.0` tag and its three Release assets are unchanged.
 
-- source/build commit `767da107a9428e025e657e898ee2d23e5cf55785`
-- candidate bundle `988f32886ec86a9579b1957f9b3f386967de35fc5d477372a333f809bf3b9f28`
-- candidate canonical manifest digest `4e96a1d1ad34a658b3c684a1047d45b0b8154d72fc7161368884a765007c12dd`
-- candidate source digest `36429988a42e93906e23ff3ba0fc54742b6503021f4eaf9ac14d1ed7900b6cb1`
-- local verification: `run_all_checks.py` PASS (17 Python modules, 80 pass / 2 skip
+- source/build commit `56af10e9d2cab0ca8f4ca187a6023c292d672b92`
+- candidate bundle `a4388b56ef18dcb4f3140a6ccb62621ea8442f00dae86486699928644d426182`
+- candidate canonical manifest digest `42fcf786d6f08fa5808acdb33559c74f0b4a42ece248b4340e6e1ba4e630d0d4`
+- candidate source digest `b08aa20484ee48fbdb375980acce5385062f702ac8a048136aeccdfd74d3ab28`
+- local verification: `run_all_checks.py` PASS (17 Python modules, 81 pass / 2 skip
   native unit tests), `rx_boundaries.py` PASS (ledger, pending, replay, 50
   restart cycles), shellcheck PASS, public-history hygiene PASS, upstream
   anchor PASS. Performance before/after data is in
