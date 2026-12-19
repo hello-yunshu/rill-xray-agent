@@ -1,60 +1,46 @@
-# Rill Xray Agent 1.0.0 Release Notes
+# Rill Xray Agent 1.0.1 Release Notes
 
-1.0.0 stable release (owner-approved 2026-12-20). Code is fully qualified in
-the Docker systemd-PID1 scope. The former external governance P0 (historical
-public prompt blob) is **WAIVED / ACCEPTED_RISK** by owner decision
-(2026-12-20) and no longer blocks the stable Git tag.
+1.0.1 patch release. Native Zig 1.0 line; security, recovery, installer and
+payload-size fixes. `v1.0.0` tag and Release assets remain unchanged.
 
-## What this is
+## Highlights
 
-Rill Xray Agent is a local-first, observe-first agent that safely observes a
-host's Xray installation and provides a Doctor, a Safe Event Timeline, and
-structured feedback, without ever enabling autonomous route changes or
-execution (`routeAssistEnabled=false`, `boundedAutoAllowed=false`,
-`executionAllowed=false`). It integrates with Xray_bash_onekey for lifecycle,
-mode management, safe reinstall, rollback and uninstall.
-
-## What is supported
-
-- Static Zig production implementation: Runtime, Agent, CLI, Auto Evaluate,
-  Root Policy, Observer, Apply, RillML consumer, Manager/Verify helpers and
-  install-time payload verification. End users do not need Python or Zig;
-  Python is a development/acceptance tool only and is not shipped.
-- Safe risk posture: observe-only by default; Doctor is advisory only
-  (`canApply=false`).
-- Debian 12 and Ubuntu 24.04, systemd PID 1 (qualified in Docker).
-- Xray five installation modes: xtls_only, ws_grpc_xhttp, reality,
-  reality_nginx, tls.
-
-## What is NOT supported / not claimed
-
-- Real bare-metal / VM qualification: **NOT RUN** (Docker-only policy).
-- ARM real hardware / full ARM systemd PID1: **NOT RUN** (QEMU user-mode
-  install+IPC only).
-- Rust runtime: **not a supported runtime**.
-- `--impl python` / `RILL_AGENT_IMPL=python`: **removed** (installer exits 64,
-  CLI exits 2). Roll back with the previous immutable bundle; configuration
-  and state are preserved.
-- Autonomous execution: Route Assist, bounded auto and execution remain **off**.
-
-## Upgrade
-
-- Upgrading from v0.1.0 is supported and qualified (config preserved, runtime
-  state migrates, upgrade-path restart verified). See Upgrade Notes.
+- Fixed request-arena lifetime/UAF in auto/root policy state and unbounded
+  process-heap growth from accepted feedback payloads.
+- Hardened root transaction recovery and replay guards, fd-relative
+  `O_NOFOLLOW` delivery writes, strict health scanning and fuse acknowledgment.
+- Fixed installer lock/recovery/reinstall boundaries, aligned systemd units,
+  and hardened the host-contract sync workflow.
+- Stripped ReleaseSafe production binaries: three-arch payload ~153.7 MB →
+  ~18.0 MB, bundle ~46.1 MB → ~7.97 MB; runtime startup/idle RSS improved.
 
 ## Artifacts
 
-- `rill-xray-agent-1.0.0.zip` (source/package archive)
-- `rill-xray-agent-1.0.0-xray-bundle.tar.gz` (Xray bundle, sha256 `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`)
+- `rill-xray-agent-1.0.1.zip` (source/package archive)
+- `rill-xray-agent-1.0.1-xray-bundle.tar.gz` (Xray bundle, sha256 `BUNDLE_SHA_PLACEHOLDER`)
 - `SHA256SUMS`
+
+No `.sig` Release assets are produced (same as v1.0.0); verify with `SHA256SUMS`
+and the pinned canonical manifest. `SHA256SUMS` is not a signature.
+
+## Upgrade
+
+- In-place upgrade from 1.0.0 is supported via the existing canonical bundle
+  bootstrap/installer chain; configuration and runtime state are preserved.
+- Downstream Xray canonical pin should be updated to the 1.0.1 bundle/digest
+  after Release verification.
+
+## What is NOT supported / not claimed
+
+- Real bare-metal / VM qualification: **NOT RUN** (Docker/QEMU CI scope only).
+- ARM real hardware / full ARM systemd PID1: **NOT RUN** (QEMU user-mode only).
+- 12-hour soak on the exact 1.0.1 runtime: **NOT RUN**; see
+  `KNOWN_LIMITATIONS.md` and `docs/RELEASE_GATES.md`.
+- Rust runtime: not supported. `--impl python` / `RILL_AGENT_IMPL=python`:
+  removed. Autonomous execution remains off.
 
 ## Known limitations
 
-- Real-host qualification: **BLOCKED / NOT RUN** (see above).
-- 12-hour soak on the current exact runtime (`b20bb440…`): **BLOCKED / NOT
-  RUN**; earlier 60-minute soak evidence applies to older binaries only.
-- The historical public prompt blob `00_总执行提示词.md` @ orphan commit
-  `52d7632` remains retrievable by direct commit SHA (HTTP 200).
-  **WAIVED / ACCEPTED_RISK** (owner decision 2026-12-20): the reviewed blob
-  contains no keys or credentials; force-push/history rewrite, repository
-  deletion and visibility changes are rejected. See `docs/RELEASE_GATES.md`.
+- P2 security hardening backlog is recorded in `KNOWN_LIMITATIONS.md`.
+- Historical EXTERNAL P0 (orphan prompt blob `52d7632`) remains
+  WAIVED / ACCEPTED_RISK per owner decision; see `docs/RELEASE_GATES.md`.

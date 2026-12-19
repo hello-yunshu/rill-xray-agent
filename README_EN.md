@@ -1,4 +1,4 @@
-# Rill Xray Agent 1.0.0
+# Rill Xray Agent 1.0.1
 
 > A local-first, fail-closed (disabled by default) observation and
 > decision-support agent for Xray management hosts.
@@ -80,5 +80,6 @@ The install uses the Canonical Pin v2 verified native helper chain; see
 
 ## Status
 
-**1.0.0** (stable). Historical decisions and acceptance evidence live in
+**1.0.1**. Release gates and qualification evidence are in
+[docs/RELEASE_GATES.md](./docs/RELEASE_GATES.md); historical decisions live in
 [docs/full-zig/final-convergence.md](./docs/full-zig/final-convergence.md).

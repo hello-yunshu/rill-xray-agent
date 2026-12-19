@@ -1,6 +1,6 @@
 # Usage
 
-Rill Xray Agent 1.0.0 is a local-first observation and decision-support agent
+Rill Xray Agent 1.0.1 is a local-first observation and decision-support agent
 for Xray hosts. This document is the user-facing manual; the developer
 integration workflow is covered in [Developer / integration](#developer--integration).
 

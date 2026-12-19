@@ -1410,7 +1410,7 @@ pub fn probeRuntime(alloc: Allocator, runtime_path: []const u8, expected: ProbeO
     try util.putStr(&hello, "requestId", "rillml-probe-handshake");
     try util.putInt(&hello, "apiVersion", SUPPORTED_API_VERSION);
     try util.putStr(&hello, "clientName", "rill-xray-agent");
-    try util.putStr(&hello, "clientVersion", "1.0.0");
+    try util.putStr(&hello, "clientVersion", "1.0.1");
     var health = util.objAlloc(alloc);
     try util.putStr(&health, "method", "health");
     try util.putStr(&health, "requestId", "rillml-probe-health");
