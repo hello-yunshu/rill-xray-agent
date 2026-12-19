@@ -1322,8 +1322,10 @@ pub const Transaction = struct {
             if (util.startsWith(name, ".upgrade-")) continue;
             const w = joinAlloc(self.alloc, self.cfg.root, name) catch return Error.OutOfMemory;
             defer self.alloc.free(w);
-            const st = fs.statTry(w) catch continue;
-            if (st == null or !linux.S.ISDIR(st.?.mode) or linux.S.ISLNK(st.?.mode)) continue;
+            const st = fs.statTry(w) catch return Error.Io;
+            if (st == null) continue;
+            if (linux.S.ISLNK(st.?.mode)) return Error.UnsafePath;
+            if (!linux.S.ISDIR(st.?.mode)) continue;
 
             const state_name = self.readStateName(w) catch null;
             const bp = joinAlloc(self.alloc, w, "commit-bundle.json") catch return Error.OutOfMemory;
@@ -2012,4 +2014,21 @@ test "auto outcome id only applies to auto requests" {
     try std.testing.expectEqualStrings(&expected, &id);
     const manual = try util.parse(a, "{\"applyType\":\"manual\"}");
     try std.testing.expectEqual(@as(?[64]u8, null), try autoOutcomeIdFor(a, manual.value));
+}
+
+test "root txn recovery scan rejects symlinked entries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    try fs.mkdirp(host.root);
+    const link = try std.fmt.allocPrint(a, "{s}/symlink-entry", .{host.root});
+    defer a.free(link);
+    const target = try a.dupeSentinel(u8, host.base, 0);
+    const link_z = try a.dupeSentinel(u8, link, 0);
+    if (std.os.linux.errno(std.os.linux.symlinkat(target, std.os.linux.AT.FDCWD, link_z)) != .SUCCESS)
+        return error.SkipZigTest;
+    var tx = host.txn();
+    try std.testing.expectError(Error.UnsafePath, tx.scanRecoveryState());
 }

@@ -209,7 +209,7 @@ def main() -> int:
             "feedbackBytes": args.feedback_bytes,
         },
         "binary": {
-            "path": str(binary),
+            "path": str(binary.relative_to(ROOT)) if binary.is_relative_to(ROOT) else binary.name,
             "bytes": binary.stat().st_size,
             "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         },
