@@ -4,8 +4,8 @@
 (`cb84023a58893f61abfdce878ba3a43c52dbb666`; native Zig implementation).
 All release gates pass on exact HEAD (Docker scope). The former EXTERNAL P0
 (public prompt orphan) is **WAIVED / ACCEPTED_RISK** by owner decision
-(2026-12-20) and no longer blocks the stable 1.0 tag; no `v1.0.0` tag has been
-created yet. `0.9.0` was released as stable tag `v0.9.0` (2026-08-12);
+(2026-12-20) and no longer blocks the stable 1.0 tag; owner approved the
+v1.0.0 release on 2026-12-20. `0.9.0` was released as stable tag `v0.9.0` (2026-08-12);
 `v0.1.0` remains RELEASED and frozen.
 
 ## Frozen 1.0 production identity (canonical)
