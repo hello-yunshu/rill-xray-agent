@@ -461,11 +461,11 @@ test "rillml status never degrades a lock failure to an unlocked verified read" 
     try std.testing.expectEqualStrings("1.2.3", info.version.?);
 }
 
-test "production RillML consumer pins match the audited v1.5.3 contract" {
+test "production RillML consumer pins match the audited v1.10.0 contract" {
     try std.testing.expectEqualStrings("rillml-examples-2026-001", consumer.DEFAULT_PUBLISHER_KEY_ID);
     try std.testing.expectEqualStrings("29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e", consumer.DEFAULT_PUBLIC_KEY_HEX);
-    try std.testing.expectEqualStrings("1.5.3", consumer.EXPECTED_RELEASE_VERSION);
-    try std.testing.expect(std.mem.endsWith(u8, consumer.STABLE_INDEX_URL, "/v1.5.3/stable-index.json"));
+    try std.testing.expectEqualStrings("1.10.0", consumer.EXPECTED_RELEASE_VERSION);
+    try std.testing.expect(std.mem.endsWith(u8, consumer.STABLE_INDEX_URL, "/v1.10.0/stable-index.json"));
     try std.testing.expectEqual(@as(i64, 2), consumer.SUPPORTED_API_VERSION);
 }
 
