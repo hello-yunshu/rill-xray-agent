@@ -306,7 +306,7 @@ jobs:
           echo "${ZIG_SHA256_X86_64}  /tmp/zig.tar.xz" | sha256sum -c -
           mkdir -p /opt/zig && tar -xJf /tmp/zig.tar.xz -C /opt/zig --strip-components=1
       - name: Register foreign-arch emulation
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64,arm
       - name: Build the canonical distribution bundle from THIS commit
