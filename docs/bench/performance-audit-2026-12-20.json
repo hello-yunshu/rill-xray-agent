@@ -1,0 +1,222 @@
+{
+  "baseline": {
+    "benchmark": {
+      "binaryBytes": 7193808,
+      "binarySha256": "b20bb440b0e585768b826bcf43f0977eea68ba1e103be36814de3b6bb0548601",
+      "feedbackElapsedMs": {
+        "max": 7102.5,
+        "median": 6892.6,
+        "min": 6816.3,
+        "trials": [
+          6855.8,
+          6904.0,
+          6816.3,
+          7102.5,
+          6892.6
+        ]
+      },
+      "feedbackRssGrowthKb": {
+        "max": 13564,
+        "median": 5064,
+        "min": 3296,
+        "trials": [
+          6520,
+          13564,
+          5064,
+          4120,
+          3296
+        ]
+      },
+      "firstHealthMs": {
+        "max": 1.5555,
+        "median": 1.3764,
+        "min": 1.2645,
+        "trials": [
+          1.3762,
+          1.5555,
+          1.3793,
+          1.3764,
+          1.2645
+        ]
+      },
+      "healthP50Ms": {
+        "max": 1.3966,
+        "median": 1.1966,
+        "min": 1.1805,
+        "trials": [
+          1.1966,
+          1.3966,
+          1.2009,
+          1.1805,
+          1.1819
+        ]
+      },
+      "healthP95Ms": {
+        "max": 1.5466,
+        "median": 1.3736,
+        "min": 1.3226,
+        "trials": [
+          1.3226,
+          1.5466,
+          1.3736,
+          1.3447,
+          1.4906
+        ]
+      },
+      "idleRssKb": {
+        "max": 5576,
+        "median": 5576,
+        "min": 5572,
+        "trials": [
+          5576,
+          5572,
+          5576,
+          5576,
+          5576
+        ]
+      },
+      "startupMs": {
+        "max": 8.541,
+        "median": 7.461,
+        "min": 7.387,
+        "trials": [
+          7.392,
+          7.461,
+          7.387,
+          7.755,
+          8.541
+        ]
+      }
+    },
+    "bundleBytes": 46106442,
+    "bundleSha256": "d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce",
+    "coldBuildX86WallSeconds": 207.526,
+    "payloadBytesByTarget": {
+      "aarch64-linux-musl": 52462968,
+      "arm-linux-musleabihf": 47388228,
+      "x86_64-linux-musl": 53839192
+    },
+    "payloadTotalBytes": 153690388,
+    "subject": "v1.0.0 tag 6ccf88f release bundle (build commit d97cf0c1f105490d5a6f728587ac67e2a79cc91b)"
+  },
+  "candidate": {
+    "benchmark": {
+      "binaryBytes": 1028584,
+      "binarySha256": "cb38ae5518bb8809193a1335721ba926d33cb331ce204314d1dd403ae2581461",
+      "feedbackElapsedMs": {
+        "max": 7441.9,
+        "median": 7090.6,
+        "min": 7033.9,
+        "trials": [
+          7085.8,
+          7090.6,
+          7107.9,
+          7441.9,
+          7033.9
+        ]
+      },
+      "feedbackRssGrowthKb": {
+        "max": 392,
+        "median": 292,
+        "min": 292,
+        "trials": [
+          292,
+          292,
+          292,
+          392,
+          292
+        ]
+      },
+      "firstHealthMs": {
+        "max": 1.6566,
+        "median": 1.538,
+        "min": 1.2801,
+        "trials": [
+          1.63,
+          1.6566,
+          1.2801,
+          1.4933,
+          1.538
+        ]
+      },
+      "healthP50Ms": {
+        "max": 1.5486,
+        "median": 1.383,
+        "min": 1.2114,
+        "trials": [
+          1.3555,
+          1.5486,
+          1.2114,
+          1.383,
+          1.4062
+        ]
+      },
+      "healthP95Ms": {
+        "max": 1.7007,
+        "median": 1.5666,
+        "min": 1.3337,
+        "trials": [
+          1.5013,
+          1.7007,
+          1.3337,
+          1.5666,
+          1.5892
+        ]
+      },
+      "idleRssKb": {
+        "max": 5368,
+        "median": 5364,
+        "min": 5360,
+        "trials": [
+          5364,
+          5360,
+          5364,
+          5368,
+          5368
+        ]
+      },
+      "startupMs": {
+        "max": 8.132,
+        "median": 7.942,
+        "min": 7.533,
+        "trials": [
+          8.087,
+          7.942,
+          7.533,
+          7.534,
+          8.132
+        ]
+      }
+    },
+    "bundleBytes": 7972040,
+    "bundleSha256": "11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c",
+    "coldBuildThreeTargetsWallSeconds": 295.067,
+    "coldBuildX86WallSeconds": 171.248,
+    "payloadBytesByTarget": {
+      "aarch64-linux-musl": 5366136,
+      "arm-linux-musleabihf": 6055720,
+      "x86_64-linux-musl": 6589944
+    },
+    "payloadTotalBytes": 18011800,
+    "subject": "1.0.1 candidate branch trae/agent-23406c5f38a29615 (source/build commit 2690256aaaddddeb0f3ce7b08bcd5de91509dff0)"
+  },
+  "changes": [
+    "ReleaseSafe production binaries now strip DWARF/symbol tables (safety checks retained).",
+    "Feedback and policy state ownership moved to the request arena / process allocator correctly; no per-feedback process heap leak.",
+    "Root transaction delivery writes are fd-relative O_NOFOLLOW; replay/recovery guards added."
+  ],
+  "date": "2026-12-20",
+  "environment": {
+    "host": "local sandbox",
+    "kernel": "6.18.5",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "trials": 5,
+    "zig": "0.17.1"
+  },
+  "notes": [
+    "Cold x86_64 build: 207.526s baseline vs 171.248s candidate (same host, fresh Zig 0.17.1 cache).",
+    "Feedback RSS growth shows allocator/arena sawtooth; the deterministic Zig tracking-allocator test asserts process-allocator live bytes grow <64 KiB over 20 x 16 KiB feedback requests."
+  ],
+  "schemaVersion": 1
+}

@@ -1,4 +1,4 @@
-# Rill Xray Agent 1.0.0
+# Rill Xray Agent 1.0.1
 
 > 本地优先、fail-closed（默认关闭）的 Xray 管理脚本观测与决策支持代理。
 > 唯一业务实现是 `zig/` 下的原生程序：运行时、受限 Agent、CLI、Apply 执行器、
@@ -58,7 +58,7 @@ Python 仅作为开发与验收工具语言（构建清单、跨仓同步、黑�
 `integrations/xray_bash_onekey/` 是 Xray_bash_onekey 的唯一生成源：
 
 ```bash
-python3 scripts/build_zig_targets.sh        # 三架构冻结资产（ZIG=...）
+bash scripts/build_zig_targets.sh        # 三架构冻结资产（ZIG=...）
 python3 scripts/sync_xray_payload.py        # payload 镜像 + 确定性 bundle
 python3 scripts/build_canonical_manifest.py --check
 python3 scripts/verify_zig_distribution.py --commit <sha> --assets integrations/xray_bash_onekey/assets/zig \
@@ -74,5 +74,5 @@ python3 scripts/verify_zig_distribution.py --commit <sha> --assets integrations/
 
 ## 状态
 
-**1.0.0**（stable）。历史决策与验收证据见
-[docs/full-zig/final-convergence.md](./docs/full-zig/final-convergence.md)。
+**1.0.1**。发布门禁与验收证据见 [docs/RELEASE_GATES.md](./docs/RELEASE_GATES.md)；
+历史决策见 [docs/full-zig/final-convergence.md](./docs/full-zig/final-convergence.md)。
