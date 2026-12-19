@@ -30,13 +30,13 @@ assets remain unchanged.
 ### Changed / Performance
 - ReleaseSafe production binaries strip DWARF/symtab (safety checks retained):
   three-arch payload total 153.7 MB → 18.0 MB, bundle 46.1 MB → 7.97 MB,
-  x86_64 cold build 207.5 s → 171.2 s; runtime startup/idle RSS reduced.
+  x86_64 cold build 207.5 s → 171.2 s; idle RSS reduced; startup latency stayed in the ~7–8 ms range.
 - Removed dead Rust experimental workflow/script and stale downstream test
   copies; `apply_to_repo.py` preserves host-owned `.github`.
 - P2 security backlog documented in `KNOWN_LIMITATIONS.md`.
 
 ### Qualification / limitations
-- Candidate bundle `BUNDLE_SHA_PLACEHOLDER`; see `docs/RELEASE_GATES.md` for
+- Candidate bundle `11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c`; see `docs/RELEASE_GATES.md` for
   candidate identity and gate status.
 - No `.sig` Release assets (same as v1.0.0); only `SHA256SUMS` is attached.
 - 12-hour soak on exact runtime, real bare-metal/VM and ARM real hardware

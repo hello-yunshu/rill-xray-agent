@@ -50,29 +50,34 @@ Mandatory gates (verified on the production commit `d97cf0c` / docs tag `6ccf88f
   executionAllowed=false, Doctor canApply=false — PASS
 - zero runtime P0 / P1 — PASS
 
-## Candidate branch (unreleased — 2026-12-20 audit)
+## 1.0.1 (2026-12-20) — patch release candidate
 
-The audit fixes live on `trae/agent-23406c5f38a29615` and are **not tagged or
-released**. The `v1.0.0` tag and its three Release assets are unchanged.
+The 1.0.1 audit fixes and release candidate live on branch
+`trae/agent-23406c5f38a29615` / PR #45. The `v1.0.0` tag and its three Release
+assets remain unchanged.
 
-- source/build commit `56af10e9d2cab0ca8f4ca187a6023c292d672b92`
-- candidate bundle `a4388b56ef18dcb4f3140a6ccb62621ea8442f00dae86486699928644d426182`
-- candidate canonical manifest digest `42fcf786d6f08fa5808acdb33559c74f0b4a42ece248b4340e6e1ba4e630d0d4`
-- candidate source digest `b08aa20484ee48fbdb375980acce5385062f702ac8a048136aeccdfd74d3ab28`
-- local verification: `run_all_checks.py` PASS (17 Python modules, 81 pass / 2 skip
-  native unit tests), `rx_boundaries.py` PASS (ledger, pending, replay, 50
-  restart cycles), shellcheck PASS, public-history hygiene PASS, upstream
-  anchor PASS. Performance before/after data is in
+- version `1.0.1`; source/build commit `2690256aaaddddeb0f3ce7b08bcd5de91509dff0`
+- bundle `11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c`
+- canonical manifest digest `30d7f37ae452de863f137078442f14deffdab5c11cc01f05f8bb6ae813d3622d`
+- native payload source digest `63c44d90a2cbee9e28e4607d4bab3bfe9ffedda8bd2b174664f7c38899a24a33`
+- native qualification subject `5b959db69fa3f9eb8f057dba6b3d5918693458279a84719b22e0e5d2181256d7`
+  (generator-verified; Xray reviewed commit `c8c34da3bfe0338deb5fc46f66cb3f551c21294c`)
+- local verification: `run_all_checks.py` PASS (17 Python modules, 81 pass / 2
+  skip native unit tests), `rx_boundaries.py` PASS, `verify_zig_distribution.py`
+  PASS, shellcheck PASS, public-history hygiene PASS, upstream anchor PASS,
+  package sums PASS. Performance before/after data is in
   `docs/bench/performance-audit-2026-12-20.json`.
-- **Not re-run for this candidate:** Docker systemd-PID1 suites, QEMU ARM
-  install+IPC, real-host/VM qualification, 12-hour soak, ARM real hardware.
-  A new release requires those gates on the candidate commit.
-- **Focused security re-review (2026-12-20):** the P2 security items (same-UID
+- **CI / release status:** GitHub Actions runs for this candidate are queued
+  pending an available runner; Docker systemd-PID1 suites, QEMU ARM
+  install+IPC, real Xray/systemd apply/recovery, real-host/VM and 12-hour soak
+  are **not reported as PASS** on this candidate. Do not tag or release until
+  required checks are green.
+- **Focused security re-review (2026-12-20):** P2 security items (same-UID
   ACL/`rootResult`, `freshEpoch` future bound, ledger hash hex validation,
-  backup parent mode, route-history locking, systemd `ReadWritePaths`, and
-  uninstall boundaries) were reviewed and classified as acceptable P2 with no
-  new P0/P1. The full P2 backlog is recorded in `KNOWN_LIMITATIONS.md`; it is
-  not left only in the audit handoff.
+  backup parent mode, route-history locking, systemd `ReadWritePaths`, uninstall
+  boundaries) were reviewed and classified as acceptable P2 with no new P0/P1.
+  Full backlog: `KNOWN_LIMITATIONS.md`.
+- No `.sig` Release assets are produced (same as v1.0.0); only `SHA256SUMS`.
 
 ## Waived / accepted risks (WAIVED / ACCEPTED_RISK)
 

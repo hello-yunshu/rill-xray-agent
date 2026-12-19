@@ -5,13 +5,13 @@
   "zigVersion": "0.17.1",
   "optimize": "ReleaseSafe",
   "linkage": "static",
-  "buildCommit": "56af10e9d2cab0ca8f4ca187a6023c292d672b92",
-  "sourceSha256": "b08aa20484ee48fbdb375980acce5385062f702ac8a048136aeccdfd74d3ab28",
+  "buildCommit": "2690256aaaddddeb0f3ce7b08bcd5de91509dff0",
+  "sourceSha256": "63c44d90a2cbee9e28e4607d4bab3bfe9ffedda8bd2b174664f7c38899a24a33",
   "files": [
     {
       "name": "rill-xray-agent",
       "bytes": 699624,
-      "sha256": "6ef570382ad7869169e0a2a5cc3bf0362bc299e18f7a0b71c8f34b7824ad7d8f"
+      "sha256": "169fd813a34e4efd0fbc6b11a43114a435849763f3f4bc626c327bad6e2234ec"
     },
     {
       "name": "rill-xray-agent-agent",
@@ -36,7 +36,7 @@
     {
       "name": "rill-xray-agent-manage",
       "bytes": 599672,
-      "sha256": "0358a693b99b262b1d836c16184cfaf767d913af9440cf7ef1f64f3c9ce12cdc"
+      "sha256": "d16aeed59a2770066a427ddd785708e10fa30f35d00850208391c851f8949a3b"
     },
     {
       "name": "rill-xray-agent-observer",
@@ -46,7 +46,7 @@
     {
       "name": "rill-xray-agent-rillml",
       "bytes": 665960,
-      "sha256": "4d21fe0e05139501cbe96d90367bfa886fd0457b41e476e488bb82ca27234f7b"
+      "sha256": "73a56d6cd6a9e8bcc2ec34e4e81face450752d738cabb03f10b15f731c9e0685"
     },
     {
       "name": "rill-xray-agent-root-policy",

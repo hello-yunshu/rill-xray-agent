@@ -12,12 +12,12 @@ payload-size fixes. `v1.0.0` tag and Release assets remain unchanged.
 - Fixed installer lock/recovery/reinstall boundaries, aligned systemd units,
   and hardened the host-contract sync workflow.
 - Stripped ReleaseSafe production binaries: three-arch payload ~153.7 MB →
-  ~18.0 MB, bundle ~46.1 MB → ~7.97 MB; runtime startup/idle RSS improved.
+  ~18.0 MB, bundle ~46.1 MB → ~7.97 MB; idle RSS reduced; startup latency stayed in the ~7–8 ms range.
 
 ## Artifacts
 
 - `rill-xray-agent-1.0.1.zip` (source/package archive)
-- `rill-xray-agent-1.0.1-xray-bundle.tar.gz` (Xray bundle, sha256 `BUNDLE_SHA_PLACEHOLDER`)
+- `rill-xray-agent-1.0.1-xray-bundle.tar.gz` (Xray bundle, sha256 `11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c`)
 - `SHA256SUMS`
 
 No `.sig` Release assets are produced (same as v1.0.0); verify with `SHA256SUMS`

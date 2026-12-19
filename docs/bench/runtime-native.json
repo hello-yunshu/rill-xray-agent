@@ -15,25 +15,25 @@
   },
   "scenarios": {
     "empty": {
-      "firstHealthMs": 1.5366,
+      "firstHealthMs": 1.9205,
       "health": {
-        "maxMs": 4.3686,
-        "meanMs": 1.4692,
+        "maxMs": 2.7751,
+        "meanMs": 1.378,
         "n": 200,
-        "p50Ms": 1.4041,
-        "p95Ms": 1.7256
+        "p50Ms": 1.3536,
+        "p95Ms": 1.5573
       },
       "idleRssKb": 5364,
       "rssAfterHealthKb": 5372,
-      "startupMs": 7.504
+      "startupMs": 8.193
     },
     "feedback": {
-      "elapsedMs": 6933.4,
+      "elapsedMs": 6894.9,
       "payloadBytes": 65536,
       "requests": 120,
-      "rssAfterKb": 5940,
+      "rssAfterKb": 7424,
       "rssBeforeKb": 5364,
-      "rssGrowthKb": 576
+      "rssGrowthKb": 2060
     }
   }
 }

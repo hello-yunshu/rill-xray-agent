@@ -1,7 +1,7 @@
 # Known limitations and P2 backlog
 
-Status: candidate branch `trae/agent-23406c5f38a29615` (source/build commit
-`56af10e9d2cab0ca8f4ca187a6023c292d672b92`). This file records accepted P2
+Status: 1.0.1 candidate branch `trae/agent-23406c5f38a29615` (source/build commit
+`2690256aaaddddeb0f3ce7b08bcd5de91509dff0`). This file records accepted P2
 security hardening items and known limitations so they are not lost outside
 the audit handoff. P0/P1 items are tracked in `docs/RELEASE_GATES.md`.
 
@@ -27,10 +27,10 @@ the audit handoff. P0/P1 items are tracked in `docs/RELEASE_GATES.md`.
   current sandbox has no Docker/QEMU/systemd).
 - **ARM real hardware / full ARM systemd PID1: NOT RUN** (cross-builds are
   verified; QEMU install+IPC must be run in CI or a capable host).
-- **Historical qualification subject:** `qualification/QUALIFICATION_SUBJECT.json`
-  is the August 2026 retired Python subject; `qualification/README.md` marks it
-  historical. The generator is fixed for the native harness, but no new subject
-  is claimed for this candidate.
+- **Qualification evidence:** `qualification/QUALIFICATION_SUBJECT.json` is the
+  generated native 1.0.1 subject; historical August 2026 Python logs remain in
+  `qualification/` for provenance only. Docker/QEMU/real-host/12h soak on the
+  exact 1.0.1 runtime are not yet run in this sandbox.
 - **Historical EXTERNAL P0 (WAIVED / ACCEPTED_RISK):** orphan commit `52d7632`
   still serves `00_总执行提示词.md` by direct SHA; owner accepted the residual
   risk (no keys/credentials in the reviewed blob). See `docs/RELEASE_GATES.md`.

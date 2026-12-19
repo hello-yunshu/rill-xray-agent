@@ -104,92 +104,92 @@
       "binaryBytes": 1028584,
       "binarySha256": "cb38ae5518bb8809193a1335721ba926d33cb331ce204314d1dd403ae2581461",
       "feedbackElapsedMs": {
-        "max": 6919.1,
-        "median": 6766.0,
-        "min": 6664.9,
+        "max": 7441.9,
+        "median": 7090.6,
+        "min": 7033.9,
         "trials": [
-          6919.1,
-          6697.2,
-          6766.0,
-          6664.9,
-          6790.6
+          7085.8,
+          7090.6,
+          7107.9,
+          7441.9,
+          7033.9
         ]
       },
       "feedbackRssGrowthKb": {
-        "max": 10572,
+        "max": 392,
         "median": 292,
         "min": 292,
         "trials": [
           292,
           292,
-          1108,
           292,
-          10572
+          392,
+          292
         ]
       },
       "firstHealthMs": {
-        "max": 1.4458,
-        "median": 1.2897,
-        "min": 1.2663,
+        "max": 1.6566,
+        "median": 1.538,
+        "min": 1.2801,
         "trials": [
-          1.4458,
-          1.2663,
-          1.2702,
-          1.3414,
-          1.2897
+          1.63,
+          1.6566,
+          1.2801,
+          1.4933,
+          1.538
         ]
       },
       "healthP50Ms": {
-        "max": 1.4207,
-        "median": 1.2002,
-        "min": 1.1917,
+        "max": 1.5486,
+        "median": 1.383,
+        "min": 1.2114,
         "trials": [
-          1.4207,
-          1.1941,
-          1.1917,
-          1.2002,
-          1.2002
+          1.3555,
+          1.5486,
+          1.2114,
+          1.383,
+          1.4062
         ]
       },
       "healthP95Ms": {
-        "max": 1.5533,
-        "median": 1.4008,
-        "min": 1.3361,
+        "max": 1.7007,
+        "median": 1.5666,
+        "min": 1.3337,
         "trials": [
-          1.5533,
-          1.4374,
-          1.3361,
-          1.3668,
-          1.4008
+          1.5013,
+          1.7007,
+          1.3337,
+          1.5666,
+          1.5892
         ]
       },
       "idleRssKb": {
-        "max": 5364,
+        "max": 5368,
         "median": 5364,
-        "min": 5364,
+        "min": 5360,
         "trials": [
           5364,
+          5360,
           5364,
-          5364,
-          5364,
-          5364
+          5368,
+          5368
         ]
       },
       "startupMs": {
-        "max": 7.714,
-        "median": 6.966,
-        "min": 6.748,
+        "max": 8.132,
+        "median": 7.942,
+        "min": 7.533,
         "trials": [
-          7.714,
-          6.839,
-          6.748,
-          7.525,
-          6.966
+          8.087,
+          7.942,
+          7.533,
+          7.534,
+          8.132
         ]
       }
     },
-    "bundleBytes": 7972064,
-    "bundleSha256": "a4388b56ef18dcb4f3140a6ccb62621ea8442f00dae86486699928644d426182",
+    "bundleBytes": 7972040,
+    "bundleSha256": "11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c",
     "coldBuildThreeTargetsWallSeconds": 295.067,
     "coldBuildX86WallSeconds": 171.248,
     "payloadBytesByTarget": {
@@ -198,7 +198,7 @@
       "x86_64-linux-musl": 6589944
     },
     "payloadTotalBytes": 18011800,
-    "subject": "candidate branch trae/agent-23406c5f38a29615 (source/build commit 56af10e9d2cab0ca8f4ca187a6023c292d672b92)"
+    "subject": "1.0.1 candidate branch trae/agent-23406c5f38a29615 (source/build commit 2690256aaaddddeb0f3ce7b08bcd5de91509dff0)"
   },
   "changes": [
     "ReleaseSafe production binaries now strip DWARF/symbol tables (safety checks retained).",
