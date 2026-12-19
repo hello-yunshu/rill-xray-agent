@@ -1,9 +1,9 @@
 # Rill Xray Agent 1.0.0 Release Notes
 
-1.0.0 prepared stable release. Code is fully qualified in the Docker
-systemd-PID1 scope. The former external governance P0 (historical public
-prompt blob) is **WAIVED / ACCEPTED_RISK** by owner decision (2026-12-20) and
-no longer blocks the stable Git tag; no `v1.0.0` tag has been created yet.
+1.0.0 stable release (owner-approved 2026-12-20). Code is fully qualified in
+the Docker systemd-PID1 scope. The former external governance P0 (historical
+public prompt blob) is **WAIVED / ACCEPTED_RISK** by owner decision
+(2026-12-20) and no longer blocks the stable Git tag.
 
 ## What this is
 
@@ -29,6 +29,8 @@ mode management, safe reinstall, rollback and uninstall.
 ## What is NOT supported / not claimed
 
 - Real bare-metal / VM qualification: **NOT RUN** (Docker-only policy).
+- ARM real hardware / full ARM systemd PID1: **NOT RUN** (QEMU user-mode
+  install+IPC only).
 - Rust runtime: **not a supported runtime**.
 - `--impl python` / `RILL_AGENT_IMPL=python`: **removed** (installer exits 64,
   CLI exits 2). Roll back with the previous immutable bundle; configuration

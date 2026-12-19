@@ -5,10 +5,10 @@
 3. **1.0.0 convergence** (native Zig, Python retired): all code, artifacts,
    qualification and CI complete on `main`; canonical identity bundle
    `d8d09d26…`, digest `82692609…`; cross-repo Xray pin drift-free.
-4. **1.0.0 stable tag**: READY FOR OWNER CONFIRMATION — EXTERNAL P0 (orphan
+4. **1.0.0 stable tag**: APPROVED BY OWNER (2026-12-20) — EXTERNAL P0 (orphan
    prompt blob `00_总执行提示词.md` @ `52d7632`) is WAIVED / ACCEPTED_RISK by
    owner decision (2026-12-20) and is no longer a release blocker. No
-   mandatory gate remains; the tag has not been created yet. Non-blocking
+   mandatory gate remains; release/tag creation follows. Non-blocking
    deferred items: 12-hour soak on the current exact runtime (BLOCKED / NOT
    RUN), real-host bare-metal/VM qualification (BLOCKED / NOT RUN), ARM real
    hardware (NOT RUN).

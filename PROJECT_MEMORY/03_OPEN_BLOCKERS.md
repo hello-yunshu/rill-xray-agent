@@ -26,8 +26,7 @@
   - ARM real hardware / full ARM systemd PID1: NOT RUN (QEMU user-mode
     install+IPC is green).
 - Stable 1.0 **tag**: no mandatory blocker remains after the P0 waiver;
-  `stableAllowed=true`; the tag has not been created — awaiting owner
-  confirmation.
+  `stableAllowed=true`; owner approved the v1.0.0 release on 2026-12-20.
 - CLOSED previously: 0.9.0 released as stable `v0.9.0`; source gates PASS on
   exact HEAD; five-mode; upgrade; deterministic A/B; bootstrap; checksum; CI
   minimal permissions; i18n PR fail-closed; Xray release-gate umbrella; main
