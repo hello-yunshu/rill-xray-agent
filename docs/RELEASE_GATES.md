@@ -67,6 +67,12 @@ released**. The `v1.0.0` tag and its three Release assets are unchanged.
 - **Not re-run for this candidate:** Docker systemd-PID1 suites, QEMU ARM
   install+IPC, real-host/VM qualification, 12-hour soak, ARM real hardware.
   A new release requires those gates on the candidate commit.
+- **Focused security re-review (2026-12-20):** the P2 security items (same-UID
+  ACL/`rootResult`, `freshEpoch` future bound, ledger hash hex validation,
+  backup parent mode, route-history locking, systemd `ReadWritePaths`, and
+  uninstall boundaries) were reviewed and classified as acceptable P2 with no
+  new P0/P1. The full P2 backlog is recorded in `KNOWN_LIMITATIONS.md`; it is
+  not left only in the audit handoff.
 
 ## Waived / accepted risks (WAIVED / ACCEPTED_RISK)
 
