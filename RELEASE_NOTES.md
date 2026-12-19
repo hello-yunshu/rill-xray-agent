@@ -1,8 +1,9 @@
 # Rill Xray Agent 1.0.0 Release Notes
 
-1.0.0 prepared stable release. Code is fully qualified in the Docker
-systemd-PID1 scope; the stable Git tag is blocked by an external governance
-P0 (historical public prompt blob pending GitHub Support purge).
+1.0.0 stable release (owner-approved 2026-12-20). Code is fully qualified in
+the Docker systemd-PID1 scope. The former external governance P0 (historical
+public prompt blob) is **WAIVED / ACCEPTED_RISK** by owner decision
+(2026-12-20) and no longer blocks the stable Git tag.
 
 ## What this is
 
@@ -18,7 +19,7 @@ mode management, safe reinstall, rollback and uninstall.
 - Static Zig production implementation: Runtime, Agent, CLI, Auto Evaluate,
   Root Policy, Observer, Apply, RillML consumer, Manager/Verify helpers and
   install-time payload verification. End users do not need Python or Zig;
-  Python remains a build/test-only reference and is not shipped.
+  Python is a development/acceptance tool only and is not shipped.
 - Safe risk posture: observe-only by default; Doctor is advisory only
   (`canApply=false`).
 - Debian 12 and Ubuntu 24.04, systemd PID 1 (qualified in Docker).
@@ -28,6 +29,8 @@ mode management, safe reinstall, rollback and uninstall.
 ## What is NOT supported / not claimed
 
 - Real bare-metal / VM qualification: **NOT RUN** (Docker-only policy).
+- ARM real hardware / full ARM systemd PID1: **NOT RUN** (QEMU user-mode
+  install+IPC only).
 - Rust runtime: **not a supported runtime**.
 - `--impl python` / `RILL_AGENT_IMPL=python`: **removed** (installer exits 64,
   CLI exits 2). Roll back with the previous immutable bundle; configuration
@@ -41,14 +44,17 @@ mode management, safe reinstall, rollback and uninstall.
 
 ## Artifacts
 
-- source/package archive
-- Xray bundle (`14371ba7d078e849f5dd3648624da05c8e9e23c599edaf834af73463d8dfb9ac`)
-- SHA256SUMS
-- Qualification summary
+- `rill-xray-agent-1.0.0.zip` (source/package archive)
+- `rill-xray-agent-1.0.0-xray-bundle.tar.gz` (Xray bundle, sha256 `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`)
+- `SHA256SUMS`
 
 ## Known limitations
 
-- Real-host qualification not run (see above).
-- A historical public prompt blob remains fetchable (external P0; GitHub
-  Support purge required). This is a governance item that blocks the 1.0
-  stable tag and does not affect the qualified release bytes' functionality.
+- Real-host qualification: **BLOCKED / NOT RUN** (see above).
+- 12-hour soak on the current exact runtime (`b20bb440…`): **BLOCKED / NOT
+  RUN**; earlier 60-minute soak evidence applies to older binaries only.
+- The historical public prompt blob `00_总执行提示词.md` @ orphan commit
+  `52d7632` remains retrievable by direct commit SHA (HTTP 200).
+  **WAIVED / ACCEPTED_RISK** (owner decision 2026-12-20): the reviewed blob
+  contains no keys or credentials; force-push/history rewrite, repository
+  deletion and visibility changes are rejected. See `docs/RELEASE_GATES.md`.
