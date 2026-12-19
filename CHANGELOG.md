@@ -1,12 +1,26 @@
 # Changelog
 
-## 1.0.0 (2026-08-12) — prepared stable release
+## 1.0.0 (2026-08-12; released 2026-12-20) — stable release
 
-First stable release line. Re-sealed canonical production identity for 1.0.0
-(bundle `14371ba7d078`). All release gates pass on exact HEAD (Docker
+First stable release line. Canonical production identity for the native 1.0.0
+release (bundle `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`).
+All release gates pass on exact HEAD (Docker
 systemd-PID1 scope). Version identity 1.0.0 everywhere; cross-repo
-drift-free. Stable tag gated on the EXTERNAL P0 prompt purge. See
-RELEASE_NOTES.md and docs/RELEASE_GATES.md.
+drift-free. The former EXTERNAL P0 prompt-purge gate is WAIVED /
+ACCEPTED_RISK (owner decision, 2026-12-20) and no longer blocks the stable
+tag; owner approved the v1.0.0 release on 2026-12-20. See RELEASE_NOTES.md
+and docs/RELEASE_GATES.md.
+
+### Waived / accepted risks and known limitations
+- EXTERNAL P0 (historical orphan prompt blob `00_总执行提示词.md` @
+  `52d7632`): **WAIVED / ACCEPTED_RISK** by owner decision (2026-12-20); it
+  remains retrievable by direct commit SHA (HTTP 200), the reviewed content
+  has no keys or credentials, and force-push/history rewrite, repository
+  deletion and visibility changes are rejected. See docs/RELEASE_GATES.md.
+- 12-hour soak on the current exact runtime: **BLOCKED / NOT RUN** (60-minute
+  evidence exists only for earlier binaries); real bare-metal/VM qualification:
+  **BLOCKED / NOT RUN** (Docker-only policy); ARM real hardware / full ARM
+  systemd PID1: **NOT RUN** (QEMU user-mode only).
 
 ## 0.9.0 (2026-08-12) — stable release
 
