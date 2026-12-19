@@ -1,5 +1,6 @@
 //! Health scan over the root transaction area + audit chain + operation WAL.
 const std = @import("std");
+const linux = std.os.linux;
 const util = @import("util.zig");
 const fs = @import("fsutil.zig");
 const audit_mod = @import("audit.zig");
@@ -77,21 +78,32 @@ fn bundleIntegrity(alloc: Allocator, w: []const u8) ?[]const u8 {
 
 pub fn scanTransactions(alloc: Allocator, root: []const u8, delivery_file: ?[]const u8) !util.Value {
     var scan = TxScan.init(alloc);
-    if (!fs.exists(root)) return scan.value(alloc);
-    if (!fs.isDirNoFollow(root)) return scan.value(alloc);
-    const names = fs.listNames(alloc, root) catch return scan.value(alloc);
+    // Missing is genuinely empty; unreadable, non-directory or symlinked is
+    // NOT. Treating an I/O or permission failure as an empty scan reported a
+    // healthy runtime while root transactions could be unresolved.
+    const root_st = fs.statTry(root) catch return error.UnsafePath;
+    if (root_st == null) return scan.value(alloc);
+    if (!linux.S.ISDIR(root_st.?.mode) or linux.S.ISLNK(root_st.?.mode)) return error.UnsafePath;
+    const names = fs.listNamesStrict(alloc, root) catch return error.UnsafePath;
     for (names) |name| {
         // Installer journals/candidate trees are not Apply transactions. They
         // are root-private and have no state.json; counting them as corrupt
         // would force a permanent false recovery state on every fresh install.
         if (std.mem.startsWith(u8, name, ".upgrade-")) continue;
         const w = std.fmt.allocPrint(alloc, "{s}/{s}", .{ root, name }) catch continue;
-        if (!fs.isDirNoFollow(w)) continue;
-        scan.total += 1;
-        if (fs.isSymlink(w)) {
+        const entry_st = fs.statTry(w) catch {
+            scan.total += 1;
+            scan.unsafe += 1;
+            continue;
+        };
+        if (entry_st == null) continue;
+        if (linux.S.ISLNK(entry_st.?.mode)) {
+            scan.total += 1;
             scan.unsafe += 1;
             continue;
         }
+        if (!linux.S.ISDIR(entry_st.?.mode)) continue;
+        scan.total += 1;
         const spath = std.fmt.allocPrint(alloc, "{s}/state.json", .{w}) catch {
             scan.unsafe += 1;
             continue;

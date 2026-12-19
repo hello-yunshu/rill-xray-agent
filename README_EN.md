@@ -1,4 +1,4 @@
-# Rill Xray Agent 1.0.0
+# Rill Xray Agent 1.0.1
 
 > A local-first, fail-closed (disabled by default) observation and
 > decision-support agent for Xray management hosts.
@@ -63,7 +63,7 @@ runtime; see [docs/TEST_MIGRATION.md](./docs/TEST_MIGRATION.md).
 Xray_bash_onekey:
 
 ```bash
-python3 scripts/build_zig_targets.sh        # three-arch frozen assets (ZIG=...)
+bash scripts/build_zig_targets.sh        # three-arch frozen assets (ZIG=...)
 python3 scripts/sync_xray_payload.py        # payload mirrors + deterministic bundle
 python3 scripts/build_canonical_manifest.py --check
 python3 scripts/verify_zig_distribution.py --commit <sha> --assets integrations/xray_bash_onekey/assets/zig \
@@ -80,5 +80,6 @@ The install uses the Canonical Pin v2 verified native helper chain; see
 
 ## Status
 
-**1.0.0** (stable). Historical decisions and acceptance evidence live in
+**1.0.1**. Release gates and qualification evidence are in
+[docs/RELEASE_GATES.md](./docs/RELEASE_GATES.md); historical decisions live in
 [docs/full-zig/final-convergence.md](./docs/full-zig/final-convergence.md).

@@ -2,8 +2,9 @@
 
 ## 1.0.0 (Stable) — qualified; no remaining mandatory blocker
 
-Current frozen production identity on `main`
-(`cb84023a58893f61abfdce878ba3a43c52dbb666`):
+Current frozen production identity on `main` / tag `v1.0.0`
+(`6ccf88fd1eece5bfeedd94916c22501fbbdd6ce1`; the native payload was built at
+`d97cf0c1f105490d5a6f728587ac67e2a79cc91b`, followed by docs-only commits):
 
 - bundle sha256 `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`
 - canonical manifest digest `82692609553ca32eeee373759fab80f9a5a055721c92b6b29aaef55ccc5d96e8`
@@ -12,12 +13,13 @@ Current frozen production identity on `main`
   `aarch64-linux-musl` and `arm-linux-musleabihf` (10 ELF entrypoints per
   target); the Python implementation is retired.
 
-The `14371ba7d078…` bundle in `qualification/README.md` and the CHANGELOG
-1.0.0 entry is the historical August 2026 qualification subject for the retired
-Python implementation; it is not the current production identity. `VERSION`
-remains `1.0.0`.
+The `14371ba7d078…` bundle recorded in `qualification/QUALIFICATION_SUBJECT.json`
+and `qualification/README.md` is the historical August 2026 qualification
+subject for the retired Python implementation; it is not the current production
+identity. The CHANGELOG 1.0.0 entry records the current native bundle
+`d8d09d26…`. `VERSION` remains `1.0.0`.
 
-Mandatory gates (verified on exact `main` `cb84023`, Docker systemd-PID1 scope):
+Mandatory gates (verified on the production commit `d97cf0c` / docs tag `6ccf88f`, Docker systemd-PID1 scope):
 
 - exact release-byte source gates (`run_all_checks`, native test suite,
   canonical manifest / package sums / package tree verification, shellcheck,
@@ -36,7 +38,8 @@ Mandatory gates (verified on exact `main` `cb84023`, Docker systemd-PID1 scope):
   - QEMU install+IPC (aarch64, armv7) — PASS (user-mode; not full ARM
     systemd PID1)
 - Xray downstream: `RILL_CANONICAL_PIN.json` on
-  `hello-yunshu/Xray_bash_onekey` main matches `cb84023` (bundle `d8d09d26…`,
+  `hello-yunshu/Xray_bash_onekey` main matches the canonical manifest built at
+  `d97cf0c` (bundle `d8d09d26…`,
   canonical digest `82692609…`, native helper digests included). Xray
   Test Install / release-gate umbrella, five-mode matrix, upgrade and
   deterministic A/B evidence is recorded in `docs/full-zig/final-convergence.md`;
@@ -46,6 +49,35 @@ Mandatory gates (verified on exact `main` `cb84023`, Docker systemd-PID1 scope):
 - safety invariants: routeAssistEnabled=false, boundedAutoAllowed=false,
   executionAllowed=false, Doctor canApply=false — PASS
 - zero runtime P0 / P1 — PASS
+
+## 1.0.1 (2026-12-20) — patch release candidate
+
+The 1.0.1 audit fixes and release candidate live on branch
+`trae/agent-23406c5f38a29615` / PR #45. The `v1.0.0` tag and its three Release
+assets remain unchanged.
+
+- version `1.0.1`; source/build commit `2690256aaaddddeb0f3ce7b08bcd5de91509dff0`
+- bundle `11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c`
+- canonical manifest digest `30d7f37ae452de863f137078442f14deffdab5c11cc01f05f8bb6ae813d3622d`
+- native payload source digest `63c44d90a2cbee9e28e4607d4bab3bfe9ffedda8bd2b174664f7c38899a24a33`
+- native qualification subject `5b959db69fa3f9eb8f057dba6b3d5918693458279a84719b22e0e5d2181256d7`
+  (generator-verified; Xray reviewed commit `c8c34da3bfe0338deb5fc46f66cb3f551c21294c`)
+- local verification: `run_all_checks.py` PASS (17 Python modules, 81 pass / 2
+  skip native unit tests), `rx_boundaries.py` PASS, `verify_zig_distribution.py`
+  PASS, shellcheck PASS, public-history hygiene PASS, upstream anchor PASS,
+  package sums PASS. Performance before/after data is in
+  `docs/bench/performance-audit-2026-12-20.json`.
+- **CI / release status:** GitHub Actions runs for this candidate are queued
+  pending an available runner; Docker systemd-PID1 suites, QEMU ARM
+  install+IPC, real Xray/systemd apply/recovery, real-host/VM and 12-hour soak
+  are **not reported as PASS** on this candidate. Do not tag or release until
+  required checks are green.
+- **Focused security re-review (2026-12-20):** P2 security items (same-UID
+  ACL/`rootResult`, `freshEpoch` future bound, ledger hash hex validation,
+  backup parent mode, route-history locking, systemd `ReadWritePaths`, uninstall
+  boundaries) were reviewed and classified as acceptable P2 with no new P0/P1.
+  Full backlog: `KNOWN_LIMITATIONS.md`.
+- No `.sig` Release assets are produced (same as v1.0.0); only `SHA256SUMS`.
 
 ## Waived / accepted risks (WAIVED / ACCEPTED_RISK)
 

@@ -1,72 +1,46 @@
-# 2026-08-12 1.0.0 frozen production qualification (subject v2)
+# Qualification evidence
 
-Qualification of the frozen 1.0.0 production subject; the Rill commit recorded
-here is the canonical payload commit the Xray workflow pin points at, NOT a
-running docs HEAD. All production logs in this directory
-(`debian12-pid1-1.0.0.log`, `ubuntu2404-pid1-1.0.0.log`, `bootstrap-1.0.0.log`,
-`upgrade-v010-1.0.0.log`, `deterministic-A/B.sha256`) were produced on fresh
-systemd-PID1 containers against the frozen 1.0.0 tree. All qualification is
-Docker-only.
+## Current native 1.0.1 subject
 
-## Frozen heads (executedAt metadata; not part of the subjectId)
-- Rill qualified canonical commit `97d3c14540318268d0275d33a5649e58ff8f4c50`
-  (the 1.0.0 reseal commit after the upgrade bytecode purge fix; Xray
-  `RILL_CANONICAL_COMMIT` pin)
-- Xray qualified delivery HEAD `2ab36c00f274f4fbe92a1c22d4d26122046d859d`
-- Xray workflow pin: `RILL_CANONICAL_COMMIT: 97d3c145…` (does not chase docs HEAD)
+`qualification/QUALIFICATION_SUBJECT.json` is the generator-verified native
+1.0.1 qualification subject (schemaVersion 2):
 
-## Qualification subject (schemaVersion 2, fully reproducible)
-`qualification/QUALIFICATION_SUBJECT.json` is generated deterministically by
-`scripts/build_qualification_subject.py` (`--write` with
-`--rill-commit --xray-commit`, or `--check`):
+- subjectId `5b959db69fa3f9eb8f057dba6b3d5918693458279a84719b22e0e5d2181256d7`
+- Rill source/build commit `2690256aaaddddeb0f3ce7b08bcd5de91509dff0`
+- bundle `11d08427ee138ff4796dff9011eb21a9a7a9732bff63ffb4b83861182c3e007c`
+- canonical manifest digest `30d7f37ae452de863f137078442f14deffdab5c11cc01f05f8bb6ae813d3622d`
+- production tree `4a8090f16aaca9b7d31696f81a1594a272f0a1686d023c7663bbb90f29dfde0b`
+- harness: rill `c83f529bce…` / xray `e35d1df1a6…` / combined `0798ccc201…`
+- Xray reviewed commit `c8c34da3bfe0338deb5fc46f66cb3f551c21294c`
+  (read-only checkout; Xray was not modified)
 
-- subjectId `16b3e43d0fd99162ca62a95a3bb509350c11b45869ab552e7da3ac10784c06fa`
-  (sha256 of the canonically-serialized subject minus subjectId AND
-  minus executedAt, so evidence-only commits do not mint new subjects)
-- production tree `b1b4f59c86025f3df0252dbcf3364ded3dd64610008ddf611a985c6d50c1fab9`
-  (computed by the committed generator over VERSION, bin/, config/, python/,
-  schemas/, systemd/ — supported Portable Python surface only; Native Rust
-  crates/Cargo.toml excluded, nativeRuntimeSupported=false)
-- harness `rillHarnessSha256 793adf48c2…` / `xrayHarnessSha256 483eb97962…` /
-  `qualificationHarnessSha256 4a8c749e9b…`
-  (explicit committed file sets, documented deterministic fileset digest)
-- bundle `14371ba7d078e849f5dd3648624da05c8e9e23c599edaf834af73463d8dfb9ac`
-- canonical manifest `33c4c5006917a0…`
-- Xray install.sh `6b77db9d210d…`, payload tree `3a76c1b0609e…`,
-  systemd tree `d3e494821459…`, bootstrap `404d6f3d8e67…`
-  (EXPECTED_SHA256 == bundleAssetSha256), bundle asset
-  `14371ba7d078…` (== canonical bundle), delivery tree `b2a747be33cd…`
+Regenerate / verify with:
 
-## Production qualification (all on frozen 1.0.0 subject, fresh containers)
-- Full source gates: PASS (exact PR HEAD)
-- Debian 12 systemd PID1 full critical: 67/67 PASS
-- Ubuntu 24.04 systemd PID1 full critical: 67/67 PASS
-- Five-mode matrix (fresh container per mode): `xtls_only /
-  ws_grpc_xhttp / reality / reality_nginx / tls` — all PASS (34 checks each)
-- Deterministic build A/B: A==B byte-identical
-  (deterministic-A.sha256 vs deterministic-B.sha256)
-- Bootstrap delivery (Xray bootstrap -> bundled asset): PASS, idempotent
-- Upgrade v0.1.0 -> 1.0.0 -> rollback v0.1.0: PASS
-  (config + state preserved, timeline continues, target version 1.0.0,
-  routeAssist false, boundedAuto false, canApply false, rollback works)
-- package / checksum verification: PASS
+```bash
+python3 scripts/build_qualification_subject.py --xray-dir <Xray checkout> --check
+```
 
-Scope note: Docker-only. None of these logs claim bare-metal coverage.
+The generator covers the static-Zig production surface (`VERSION`, `bin/`,
+`config/`, `schemas/`, `systemd/`, `zig/src`, `zig/build.zig`, three native
+payloads, `CANONICAL_MANIFEST.json`) and the native test/boundary harness.
+`executedAt` is metadata only and is excluded from the subjectId.
 
-## Real-host
-`REAL HOST = NOT RUN`. No VPS/VM was spun up; Docker PID1 is not real-host.
+## Verification status for 1.0.1
 
-## Historical evidence (superseded, retained for provenance)
-- `round-01..20.log`, `five-mode-*.log` (older 20/20 + five-mode runs), Milestone
-  `debian12-pid1.log`, `ubuntu2404-pid1.log`, `bootstrap-delivery.log`,
-  `upgrade-v010-rc1.log`, `upgrade-v010-0.9.0.log`, `debian12-oi*.log`,
-  `ubuntu2404-oi*.log` — these reference older subjects (v0.1.0 / 0.9.0 / RC)
-  and are NOT the current 1.0.0 production subject. They are retained as
-  historical evidence only.
+Local source/process gates, native unit tests, boundary fixtures and
+distribution verification pass on the candidate. Docker systemd-PID1, QEMU ARM
+install+IPC, real-host/VM and 12-hour soak on the exact 1.0.1 runtime are not
+yet reported as PASS; see `docs/RELEASE_GATES.md` and `KNOWN_LIMITATIONS.md`.
+No `.sig` Release assets are produced; only `SHA256SUMS` is attached.
 
-## Logs (current 1.0.0 subject)
-- `debian12-pid1-1.0.0.log`, `ubuntu2404-pid1-1.0.0.log` — PID1 raw logs
-- `bootstrap-1.0.0.log` — bootstrap delivery smoke
-- `upgrade-v010-1.0.0.log` — v0.1.0 -> 1.0.0 -> rollback
-- `deterministic-A.sha256`, `deterministic-B.sha256` — deterministic A/B
-- `QUALIFICATION_SUBJECT.json` — subject pinned (generator-verified)
+## Historical August 2026 Python evidence (retained for provenance)
+
+The `*-1.0.0.log`, `round-01..20.log`, `five-mode-*.log`,
+`debian12-pid1.log`, `ubuntu2404-pid1.log`, `bootstrap-delivery.log`,
+`upgrade-v010-rc1.log`, `upgrade-v010-0.9.0.log`, `debian12-oi*.log`,
+`ubuntu2404-oi*.log` and `deterministic-A/B.sha256` files were produced for the
+retired Python implementation / earlier milestones (v0.1.0, 0.9.0, RC, and the
+August 2026 Python subject bundle `14371ba7d078…`). They are retained as
+historical evidence only and do **not** describe the current native 1.0.1
+subject. All qualification in this directory is Docker-only unless explicitly
+stated; no bare-metal/VM claim is made.

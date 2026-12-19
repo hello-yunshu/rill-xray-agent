@@ -776,7 +776,7 @@ def probe_runtime(runtime_path, *, expected_version=None,
                 'requestId': 'rillml-probe-handshake',
                 'apiVersion': SUPPORTED_API_VERSION,
                 'clientName': 'rill-xray-agent',
-                'clientVersion': '1.0.0',
+                'clientVersion': '1.0.1',
             }, deadline=deadline)
             capabilities = handshake.get('effectiveCapabilities')
             checks = {

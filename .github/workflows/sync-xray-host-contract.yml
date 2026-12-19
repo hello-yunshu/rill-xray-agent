@@ -56,7 +56,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      GH_TOKEN: ${{ github.token }}
+      # The upstream verification script is checked out from Xray main and
+      # must never receive a write-capable token. GH_TOKEN is scoped only to
+      # the steps that call gh.
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Checkout Agent main
@@ -108,6 +110,11 @@ jobs:
         working-directory: agent
         env:
           AGENT_REPO: hello-yunshu/rill-xray-agent
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.drift.outputs.host_contract_digest }}
+          OLD_DIGEST: ${{ steps.drift.outputs.old_host_contract_digest }}
+          BEFORE_DIGEST: ${{ steps.drift.outputs.before }}
+          AFTER_DIGEST: ${{ steps.drift.outputs.after }}
         run: |
           set -euo pipefail
           git config user.name github-actions[bot]
@@ -115,7 +122,11 @@ jobs:
           allowed='^((PROVENANCE/upstream\.json)|(config/default\.json)|(PACKAGE_SHA256SUMS)|(integrations/xray_bash_onekey/UPSTREAM_ANCHOR\.json)|(integrations/xray_bash_onekey/CANONICAL_MANIFEST\.json)|(integrations/xray_bash_onekey/repository_files/rill_payload/(config/default\.json|PROVENANCE/upstream\.json))|(integrations/xray_bash_onekey/(assets|repository_files/assets)/rill-xray-agent-xray-bundle\.tar\.gz))$'
           unexpected=$(git diff --name-only | while IFS= read -r path; do [[ "$path" =~ $allowed ]] || echo "$path"; done)
           [[ -z "$unexpected" ]] || { echo "unexpected files in automated Agent sync:" >&2; echo "$unexpected" >&2; exit 1; }
-          digest='${{ steps.drift.outputs.host_contract_digest }}'
+          digest="${DIGEST}"
+          [[ "${digest}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid host contract digest: ${digest}" >&2; exit 1; }
+          [[ "${OLD_DIGEST}" =~ ^([0-9a-f]{64}|missing)$ ]] || { echo "invalid old digest: ${OLD_DIGEST}" >&2; exit 1; }
+          [[ "${BEFORE_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid canonical digest before: ${BEFORE_DIGEST}" >&2; exit 1; }
+          [[ "${AFTER_DIGEST}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid canonical digest after: ${AFTER_DIGEST}" >&2; exit 1; }
           # C01: one live automation PR at a time. A newer contract supersedes
           # older automation PRs instead of leaving parallel branches behind.
           gh pr list --repo "${AGENT_REPO}" --state open --limit 100 \
@@ -143,11 +154,11 @@ jobs:
             integrations/xray_bash_onekey/repository_files/rill_payload/PROVENANCE/upstream.json \
             integrations/xray_bash_onekey/assets/rill-xray-agent-xray-bundle.tar.gz \
             integrations/xray_bash_onekey/repository_files/assets/rill-xray-agent-xray-bundle.tar.gz
-          git commit -m "chore(xray): sync host contract ${{ steps.drift.outputs.host_contract_digest }}"
+          git commit -m "chore(xray): sync host contract ${digest}"
           git push "https://x-access-token:${GH_TOKEN}@github.com/${AGENT_REPO}.git" "HEAD:${branch}"
           pr_url=$(gh pr create --repo "${AGENT_REPO}" --base main --head "${branch}" \
-            --title "chore(xray): sync host contract ${{ steps.drift.outputs.host_contract_digest }}" \
-            --body "Automated Host Contract convergence.\n\nold host digest: ${{ steps.drift.outputs.old_host_contract_digest }}\nnew host digest: ${{ steps.drift.outputs.host_contract_digest }}\nobserved Xray main SHA: $(git -C ../xray rev-parse HEAD)\nAgent canonical digest before: ${{ steps.drift.outputs.before }}\nAgent canonical digest after: ${{ steps.drift.outputs.after }}\n\nValidation: source gates, PID1-compatible checks, remote anchor verification, and Host Contract source-byte verification.")
+            --title "chore(xray): sync host contract ${digest}" \
+            --body "Automated Host Contract convergence.\n\nold host digest: ${OLD_DIGEST}\nnew host digest: ${digest}\nobserved Xray main SHA: $(git -C ../xray rev-parse HEAD)\nAgent canonical digest before: ${BEFORE_DIGEST}\nAgent canonical digest after: ${AFTER_DIGEST}\n\nValidation: source gates, PID1-compatible checks, remote anchor verification, and Host Contract source-byte verification.")
           echo "PR: ${pr_url}"
           if ! gh pr merge "${pr_url##*/}" --repo "${AGENT_REPO}" --auto --squash; then
             echo "AWAITING_MERGE_POLICY"
