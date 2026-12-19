@@ -209,6 +209,8 @@ pub const AutoPolicy = struct {
     pub fn snapshot(self: *AutoPolicy, alloc: Allocator) !util.Value {
         self.mutex.lock();
         defer self.mutex.unlock();
+        const prev = util.setScratch(alloc);
+        defer _ = util.setScratch(prev);
         const now = self.clock();
         const last_auto = util.getInt(self.state, "lastAutoAtEpochSeconds") orelse 0;
         const remaining: i64 = if (last_auto == 0) 0 else @max(0, self.config.global_cooldown - (now - last_auto));
@@ -585,6 +587,8 @@ pub const RootExecutionPolicy = struct {
     }
 
     pub fn snapshot(self: *RootExecutionPolicy, alloc: Allocator) !util.Value {
+        const prev = util.setScratch(alloc);
+        defer _ = util.setScratch(prev);
         const ledger = try self.auto.snapshot(alloc);
         var o = util.objAlloc(alloc);
         try util.putStr(&o, "integrity", if (self.integrity()) "valid" else "invalid");

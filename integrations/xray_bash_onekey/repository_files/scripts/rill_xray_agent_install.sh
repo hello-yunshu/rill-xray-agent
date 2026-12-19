@@ -273,6 +273,7 @@ restore_upgrade() {
     # only removes an empty directory left behind by our own file.
     for unit in "${UNIT_DROPINS[@]}"; do rmdir "$(root "/etc/systemd/system/$unit.d")" 2>/dev/null || true; done
     [[ -z "$DESTDIR" ]] || return 0
+    [[ -r "$backup_dir/unit-state" ]] || return 1
     systemctl daemon-reload || return 1
     while read -r unit enabled active; do
         [[ -n "$unit" ]] || continue

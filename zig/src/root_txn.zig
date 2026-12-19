@@ -760,11 +760,13 @@ pub const Transaction = struct {
 
     fn materializeArtifacts(self: *Transaction, w: []const u8, b: util.Value) Error!void {
         const next = intField(b, "nextConfigurationGeneration") orelse return Error.InvalidBundle;
+        if (next < 0) return Error.InvalidBundle;
         // A durable bundle may only move the root generation forward by one
         // (commit) or leave it unchanged (rollback). Refuse to rewind a newer
         // host generation or jump over an unrelated transaction.
         const current = self.generation() catch return Error.GenerationInvalid;
-        if (current != next and current + 1 != next) return Error.GenerationMismatch;
+        if (current != next and !(current < std.math.maxInt(i64) and current + 1 == next))
+            return Error.GenerationMismatch;
         try self.writeGeneration(next);
         const result = util.get(b, "result") orelse return Error.InvalidBundle;
         const receipt = util.get(b, "receipt") orelse return Error.InvalidBundle;
@@ -810,13 +812,21 @@ pub const Transaction = struct {
         errdefer parsed.deinit();
         const b = parsed.value;
         const next = intField(b, "nextConfigurationGeneration") orelse return Error.InvalidBundle;
+        const terminal = stringField(b, "terminalState") orelse return Error.InvalidBundle;
         const current = self.generation() catch return Error.GenerationInvalid;
-        if (current == next) try self.ensureCurrentDeliveryMatches(b);
+        // Only a bundle whose terminal state is already durable is a replay of
+        // a completed transaction. An interrupted commit/rollback (state still
+        // applied/verified/rollback-intent) must be allowed to finish even when
+        // the generation was already advanced and the old delivery is still in
+        // place; otherwise recovery wedges on ensureCurrentDeliveryMatches.
+        const prior_state = self.readStateName(w) catch null;
+        defer if (prior_state) |s| self.alloc.free(s);
+        const complete_replay = if (prior_state) |s| util.eql(s, terminal) else false;
+        if (current == next and complete_replay) try self.ensureCurrentDeliveryMatches(b);
         try self.materializeArtifacts(w, b);
         const commit_sha = stringField(b, "commitSha256") orelse return Error.InvalidBundle;
         var extra = util.objAlloc(self.alloc);
         try self.put(&extra, "commitSha256", commit_sha);
-        const terminal = stringField(b, "terminalState") orelse return Error.InvalidBundle;
         try self.state(w, terminal, extra);
         try fault("TERMINAL");
         return .{
@@ -2031,4 +2041,76 @@ test "root txn recovery scan rejects symlinked entries" {
         return error.SkipZigTest;
     var tx = host.txn();
     try std.testing.expectError(Error.UnsafePath, tx.scanRecoveryState());
+}
+
+test "root txn recovers interrupted commit and rollback with prior delivery" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    var tx = host.txn();
+    const dp = try std.fmt.allocPrint(a, "{s}/route-delivery.json", .{host.delivery});
+    defer a.free(dp);
+
+    const req_a = try testRequest(a, "d-prior-delivery");
+    var out_a = try tx.apply(req_a.value, host.managed, null, host.callbacks());
+    out_a.deinit();
+    try host.assertFile(host.generation, "2\n");
+    const delivery_a = try host.read(dp);
+    defer a.free(delivery_a);
+
+    const req_b = try testRequest(a, "d-interrupted-commit");
+    req_b.value.object.getPtr("configurationGeneration").?.* = .{ .integer = 2 };
+    var out_b = try tx.apply(req_b.value, host.managed, null, host.callbacks());
+    out_b.deinit();
+    try host.assertFile(host.generation, "3\n");
+    const delivery_b = try host.read(dp);
+    defer a.free(delivery_b);
+
+    // Simulate a crash after generation advanced but before delivery/terminal
+    // state for B were written: old delivery A and non-terminal state remain.
+    try fs.writeAtomic(dp, delivery_a, 0o640);
+    const wb = try host.work("d-interrupted-commit");
+    defer a.free(wb);
+    const spb = try std.fmt.allocPrint(a, "{s}/state.json", .{wb});
+    defer a.free(spb);
+    try fs.writeAtomic(spb, "{\"schemaVersion\":1,\"state\":\"verified\"}\n", 0o640);
+
+    const recovered = try tx.recoverAll();
+    defer {
+        for (recovered) |n| a.free(n);
+        a.free(recovered);
+    }
+    try host.assertFile(dp, delivery_b);
+    try host.assertFile(host.generation, "3\n");
+    const st_b = try host.stateName("d-interrupted-commit");
+    defer a.free(st_b);
+    try std.testing.expectEqualStrings("committed", st_b);
+
+    host.verify_ok = false;
+    const req_c = try testRequest(a, "d-interrupted-rollback");
+    req_c.value.object.getPtr("configurationGeneration").?.* = .{ .integer = 3 };
+    var out_c = try tx.apply(req_c.value, host.managed, null, host.callbacks());
+    out_c.deinit();
+    try host.assertFile(host.generation, "3\n");
+    const delivery_c = try host.read(dp);
+    defer a.free(delivery_c);
+    // Crash after rollback bundle was written but before its delivery/state.
+    try fs.writeAtomic(dp, delivery_b, 0o640);
+    const wc = try host.work("d-interrupted-rollback");
+    defer a.free(wc);
+    const spc = try std.fmt.allocPrint(a, "{s}/state.json", .{wc});
+    defer a.free(spc);
+    try fs.writeAtomic(spc, "{\"schemaVersion\":1,\"state\":\"applied\"}\n", 0o640);
+    const recovered2 = try tx.recoverAll();
+    defer {
+        for (recovered2) |n| a.free(n);
+        a.free(recovered2);
+    }
+    try host.assertFile(dp, delivery_c);
+    try host.assertFile(host.generation, "3\n");
+    const st_c = try host.stateName("d-interrupted-rollback");
+    defer a.free(st_c);
+    try std.testing.expectEqualStrings("rolledBack", st_c);
 }
