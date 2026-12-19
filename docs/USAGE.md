@@ -110,6 +110,10 @@ observation snapshot.
 
 - Real bare-metal / VM qualification: **NOT RUN**. Docker-only qualification
   was completed; no real-host claim is made.
+- 12-hour soak on the current exact runtime (`b20bb440…`): **BLOCKED / NOT RUN**.
+  Earlier 60-minute soak evidence was measured on older frozen binaries
+  (`9e4cc266…`, `36fc3dee…`); the current binary has native unit, boundary and
+  short-smoke evidence only. See `docs/RELEASE_GATES.md`.
 - The production runtime and all operator/root entrypoints are static Zig
   binaries (`nativeRuntimeSupported=true`, `supportedRuntime=static-zig`).
   The retired Python reference implementation is gone from the tree; Python is
@@ -124,8 +128,11 @@ observation snapshot.
   from that pin-verified bundle (see
   `docs/full-zig/downstream-handoff.md` §5). Supplying only the bundle SHA, or
   any digest that conflicts with the pin, still fails closed.
-- Public prompt orphan objects in upstream history are a known governance
-  item (deferred by owner policy, not resolved).
+- Public prompt orphan `00_总执行提示词.md` @ orphan commit `52d7632` remains
+  retrievable by direct commit SHA (HTTP 200). **WAIVED / ACCEPTED_RISK**
+  (owner decision 2026-12-20): the reviewed blob contains no keys or
+  credentials; force-push/history rewrite, repository deletion and visibility
+  changes are rejected. See `docs/RELEASE_GATES.md`.
 - The agent never executes mode changes or Xray lifecycle actions beyond the
   explicit installed contract; configuration validation, reload, rollback and
   service lifecycle remain owned by the Xray host project.

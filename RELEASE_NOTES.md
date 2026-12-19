@@ -1,8 +1,9 @@
 # Rill Xray Agent 1.0.0 Release Notes
 
 1.0.0 prepared stable release. Code is fully qualified in the Docker
-systemd-PID1 scope; the stable Git tag is blocked by an external governance
-P0 (historical public prompt blob pending GitHub Support purge).
+systemd-PID1 scope. The former external governance P0 (historical public
+prompt blob) is **WAIVED / ACCEPTED_RISK** by owner decision (2026-12-20) and
+no longer blocks the stable Git tag; no `v1.0.0` tag has been created yet.
 
 ## What this is
 
@@ -42,13 +43,17 @@ mode management, safe reinstall, rollback and uninstall.
 ## Artifacts
 
 - source/package archive
-- Xray bundle (`14371ba7d078e849f5dd3648624da05c8e9e23c599edaf834af73463d8dfb9ac`)
+- Xray bundle (`d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`)
 - SHA256SUMS
 - Qualification summary
 
 ## Known limitations
 
-- Real-host qualification not run (see above).
-- A historical public prompt blob remains fetchable (external P0; GitHub
-  Support purge required). This is a governance item that blocks the 1.0
-  stable tag and does not affect the qualified release bytes' functionality.
+- Real-host qualification: **BLOCKED / NOT RUN** (see above).
+- 12-hour soak on the current exact runtime (`b20bb440…`): **BLOCKED / NOT
+  RUN**; earlier 60-minute soak evidence applies to older binaries only.
+- The historical public prompt blob `00_总执行提示词.md` @ orphan commit
+  `52d7632` remains retrievable by direct commit SHA (HTTP 200).
+  **WAIVED / ACCEPTED_RISK** (owner decision 2026-12-20): the reviewed blob
+  contains no keys or credentials; force-push/history rewrite, repository
+  deletion and visibility changes are rejected. See `docs/RELEASE_GATES.md`.
