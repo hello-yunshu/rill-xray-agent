@@ -19,7 +19,7 @@ mode management, safe reinstall, rollback and uninstall.
 - Static Zig production implementation: Runtime, Agent, CLI, Auto Evaluate,
   Root Policy, Observer, Apply, RillML consumer, Manager/Verify helpers and
   install-time payload verification. End users do not need Python or Zig;
-  Python remains a build/test-only reference and is not shipped.
+  Python is a development/acceptance tool only and is not shipped.
 - Safe risk posture: observe-only by default; Doctor is advisory only
   (`canApply=false`).
 - Debian 12 and Ubuntu 24.04, systemd PID 1 (qualified in Docker).
@@ -44,10 +44,9 @@ mode management, safe reinstall, rollback and uninstall.
 
 ## Artifacts
 
-- source/package archive
-- Xray bundle (`d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`)
-- SHA256SUMS
-- Qualification summary
+- `rill-xray-agent-1.0.0.zip` (source/package archive)
+- `rill-xray-agent-1.0.0-xray-bundle.tar.gz` (Xray bundle, sha256 `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`)
+- `SHA256SUMS`
 
 ## Known limitations
 

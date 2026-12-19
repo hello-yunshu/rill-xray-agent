@@ -2,8 +2,9 @@
 
 ## 1.0.0 (2026-08-12; released 2026-12-20) — stable release
 
-First stable release line. Re-sealed canonical production identity for 1.0.0
-(bundle `14371ba7d078`). All release gates pass on exact HEAD (Docker
+First stable release line. Canonical production identity for the native 1.0.0
+release (bundle `d8d09d2620486afa9fa2c660ad4fdffcdb28d35809083c64e52f8000849796ce`).
+All release gates pass on exact HEAD (Docker
 systemd-PID1 scope). Version identity 1.0.0 everywhere; cross-repo
 drift-free. The former EXTERNAL P0 prompt-purge gate is WAIVED /
 ACCEPTED_RISK (owner decision, 2026-12-20) and no longer blocks the stable
