@@ -629,24 +629,25 @@ def main() -> None:
                 shutil.copy2(path, destination)
         subprocess.run(["bash", "-n", str(install)], check=True)
         # Copy only after the complete staged tree passes validation. The
-        # Xray host-owned workflow (.github/workflows/rill-xray-agent.yml)
-        # carries the RILL_CANONICAL_COMMIT pin and is deliberately NOT
-        # overwritten: it is the consumer's trust anchor, not Rill payload.
-        for rel in ("scripts", "systemd", "rill_payload", "assets", ".github", "docs"):
+        # whole .github tree (workflow pin, host-owned Rill tests, Dockerfile)
+        # belongs to the consumer: it is the trust anchor and is never
+        # overwritten by this legacy apply helper.
+        for rel in ("scripts", "systemd", "rill_payload", "assets", "docs"):
             staged = target / rel
             if not staged.exists():
                 continue
-            if rel == ".github":
-                for path in staged.rglob("*"):
-                    if not path.is_file():
-                        continue
-                    if path.name == "rill-xray-agent.yml" and "workflows" in path.parts:
-                        continue
-                    destination = repo / rel / path.relative_to(staged)
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(path, destination)
-                continue
             shutil.copytree(staged, repo / rel, dirs_exist_ok=True)
+        # Deletion-aware cleanup for retired Python/launcher payload paths.
+        # They are owned canonical paths; unrelated files are never touched.
+        for retired in (
+            repo / "rill_payload/python",
+            repo / "rill_payload/bin",
+            repo / "scripts/rill_xray_agent_observe.py",
+        ):
+            if retired.is_dir() and not retired.is_symlink():
+                shutil.rmtree(retired)
+            elif retired.exists() or retired.is_symlink():
+                retired.unlink()
         temp_install = repo / "install.sh.rxa.tmp"
         temp_install.write_text(install.read_text())
         os.chmod(temp_install, 0o755)

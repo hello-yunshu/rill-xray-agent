@@ -940,7 +940,7 @@ fn buildManifest(alloc: std.mem.Allocator, now: i64, selected: []const Selected)
     try manifest.object.put(alloc, "kind", .{ .string = "state" });
     try manifest.object.put(alloc, "platform", .{ .string = "linux" });
     try manifest.object.put(alloc, "createdAtEpochSeconds", .{ .integer = now });
-    try manifest.object.put(alloc, "candidateVersion", .{ .string = "1.0.0" });
+    try manifest.object.put(alloc, "candidateVersion", .{ .string = "1.0.1" });
     try manifest.object.put(alloc, "entries", .{ .array = entries });
     return manifest;
 }

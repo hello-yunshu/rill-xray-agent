@@ -1,0 +1,39 @@
+{
+  "binary": {
+    "bytes": 1028584,
+    "path": "integrations/xray_bash_onekey/assets/zig/x86_64-linux-musl/bin/rill-xray-agent-runtime",
+    "sha256": "cb38ae5518bb8809193a1335721ba926d33cb331ce204314d1dd403ae2581461"
+  },
+  "environment": {
+    "feedbackBytes": 65536,
+    "feedbackRequests": 40,
+    "fixedNowEpochSeconds": 1700000000,
+    "kernel": "6.18.5",
+    "machine": "x86_64",
+    "python": "3.13.5",
+    "rounds": 200
+  },
+  "scenarios": {
+    "empty": {
+      "firstHealthMs": 1.9205,
+      "health": {
+        "maxMs": 2.7751,
+        "meanMs": 1.378,
+        "n": 200,
+        "p50Ms": 1.3536,
+        "p95Ms": 1.5573
+      },
+      "idleRssKb": 5364,
+      "rssAfterHealthKb": 5372,
+      "startupMs": 8.193
+    },
+    "feedback": {
+      "elapsedMs": 6894.9,
+      "payloadBytes": 65536,
+      "requests": 120,
+      "rssAfterKb": 7424,
+      "rssBeforeKb": 5364,
+      "rssGrowthKb": 2060
+    }
+  }
+}

@@ -34,6 +34,11 @@ REGIONS = {
 INTEGRATION_SURFACE = "install.sh#RILL_XRAY_AGENT_INTEGRATION"
 
 
+def valid_contract_digest(value: object) -> bool:
+    """A Host Contract digest is lowercase hex SHA-256, never arbitrary text."""
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def load(path: Path) -> dict:
     try:
         return json.loads(path.read_text())
@@ -115,7 +120,7 @@ def main() -> int:
     semantic = contract.get("semanticVersion")
     if (schema, semantic) not in {(1, 1), (2, 2)}:
         raise SystemExit(f"unsupported Xray Host Contract: schema={schema} semantic={semantic}")
-    if not isinstance(digest, str) or len(digest) != 64:
+    if not valid_contract_digest(digest):
         raise SystemExit("invalid Xray Host Contract digest")
     surfaces = contract.get("hostOwnedFiles")
     expected_surfaces = {INTEGRATION_SURFACE} if schema == 1 else set(REGIONS)

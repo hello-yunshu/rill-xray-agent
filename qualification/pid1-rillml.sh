@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PID1 full-critical suite for the RillML-integrated 1.0.0 canonical payload.
+# PID1 full-critical suite for the current RillML-integrated canonical payload.
 # Run INSIDE a fresh systemd-PID1 container with the rill-xray-agent checkout
 # mounted read-only. SRC must point at the canonical repository_files dir
 # (defaults to /src). All qualification is Docker-only. Nothing is compiled.
@@ -26,7 +26,15 @@ check() {
 }
 
 SRC=${SRC:-/src}
-VERSION=${VERSION:-1.0.0}
+if [[ -z "${VERSION:-}" ]]; then
+    for version_file in /repo/VERSION "$SRC/../../../VERSION" /src/VERSION; do
+        if [[ -r "$version_file" ]]; then
+            VERSION=$(tr -d '\r\n' < "$version_file")
+            break
+        fi
+    done
+    VERSION=${VERSION:-1.0.1}
+fi
 
 # ELF identity without `file`/`readelf`: those are not part of a minimal target
 # image, and requiring them made this check fail for the wrong reason. Read the
@@ -59,7 +67,7 @@ elf_identity_ok() {
 # ---------------------------------------------------------------------------
 emit_metadata() {
     local repo="${REPO_NAME:-rill-xray-agent}"
-    local vy="${VERSION:-1.0.0}"
+    local vy="${VERSION}"
     local img="${CONTAINER_IMAGE:-$repo-docker}"
     local pid1="$(ps -p 1 -o comm= 2>/dev/null)"
     local sysd="$(systemctl --version 2>/dev/null | head -1)"

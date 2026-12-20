@@ -5,58 +5,58 @@
   "zigVersion": "0.17.1",
   "optimize": "ReleaseSafe",
   "linkage": "static",
-  "buildCommit": "729a893453cc6c1b13557ea095a9bfd6df5ac03e",
-  "sourceSha256": "851db2037cffb2a08df3e94bed2c7096076cea7223cb3350125fb450e0eace15",
+  "buildCommit": "2690256aaaddddeb0f3ce7b08bcd5de91509dff0",
+  "sourceSha256": "63c44d90a2cbee9e28e4607d4bab3bfe9ffedda8bd2b174664f7c38899a24a33",
   "files": [
     {
       "name": "rill-xray-agent",
-      "bytes": 5098192,
-      "sha256": "9e58f8b40bcb1d78635705940cbe05a2dd99017cb4bf7414020d9bf17c64f85b"
+      "bytes": 699624,
+      "sha256": "169fd813a34e4efd0fbc6b11a43114a435849763f3f4bc626c327bad6e2234ec"
     },
     {
       "name": "rill-xray-agent-agent",
-      "bytes": 4055136,
-      "sha256": "410064c18103b473b25a16e48a787985f69cbee76d749583c25fa3211ff23f25"
+      "bytes": 446376,
+      "sha256": "97c22af5f9c8ec69d7c82c9617e980bf943fd0f95da50c96ed633a20e02e5e0e"
     },
     {
       "name": "rill-xray-agent-apply",
-      "bytes": 5159856,
-      "sha256": "da23b4d6bfee7c6f4dd3322c919fd8953987c4439d3821f8a0741ed2410144a5"
+      "bytes": 710416,
+      "sha256": "01b3729579db6fad5048cfc751c6972010667bc1acf1a23ae452bcdb747be56b"
     },
     {
       "name": "rill-xray-agent-auto-evaluate",
-      "bytes": 3870572,
-      "sha256": "289a5fb8918a7a9e539d6f4b7143022f97d4dc715ba5806700ee2187586c2761"
+      "bytes": 406712,
+      "sha256": "ed050dcd387e94a371a9fcd12ed8ee9ef59f56e61740df9875c9c041e0b873a3"
     },
     {
       "name": "rill-xray-agent-install",
-      "bytes": 4123164,
-      "sha256": "3d9175b0bd823ab4eb281c7080bb59a75e47a2cb921d2b820169119fd4c3864b"
+      "bytes": 471544,
+      "sha256": "53f51f00e6fa0c3971dc2e5d032ef794c62df6d58e11a40cc8a09b48cf0c3cb9"
     },
     {
       "name": "rill-xray-agent-manage",
-      "bytes": 4694384,
-      "sha256": "53825fef39329339793b0a58f0387d14e6842c4c8b7480d92b1819a0443472a9"
+      "bytes": 599672,
+      "sha256": "d16aeed59a2770066a427ddd785708e10fa30f35d00850208391c851f8949a3b"
     },
     {
       "name": "rill-xray-agent-observer",
-      "bytes": 4664560,
-      "sha256": "7306cde684299e88d00694e8b41cae32a1c8e34b237be60211aea6347c8f9eef"
+      "bytes": 585976,
+      "sha256": "303611e2ea657bea041808c3f0413947254999a969f7b2aa1b536e63d35b7509"
     },
     {
       "name": "rill-xray-agent-rillml",
-      "bytes": 4966580,
-      "sha256": "526ae20d515fb7f1732430bb584bf582e5db807eccc00630c74c5c705e3fd9ff"
+      "bytes": 665960,
+      "sha256": "73a56d6cd6a9e8bcc2ec34e4e81face450752d738cabb03f10b15f731c9e0685"
     },
     {
       "name": "rill-xray-agent-root-policy",
-      "bytes": 4453292,
-      "sha256": "dee613651879140268825ee163b77bd99f47da000d3be461a10d0e7b3940146d"
+      "bytes": 535496,
+      "sha256": "392783204641972032e6d0ac2ab59f78ee0176e985f38e2739bf222032b15d38"
     },
     {
       "name": "rill-xray-agent-runtime",
-      "bytes": 6304044,
-      "sha256": "742ed19f37c0b29aeb03e170324e12991c57e3ac4777f3cf9d9dea2032bb5234"
+      "bytes": 933944,
+      "sha256": "67652e0f3e93a4bed43269d0958d4a7536f2811d49c994eac5259c17dcd3050b"
     }
   ]
 }

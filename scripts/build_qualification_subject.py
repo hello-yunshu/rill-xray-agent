@@ -14,13 +14,17 @@ and no hardcoded commit in this generator:
     rillHarnessSha256   fileset digest over the committed Rill harness set:
                           tests/
                           scripts/run_all_checks.py
-                          scripts/run_python_tests.py
+                          scripts/run_native_tests.py
                           scripts/run_supported_release_gates.sh
                           scripts/verify_package_tree.py
                           scripts/verify_package_sums.py
                           scripts/verify_xray_integration.py
                           scripts/build_canonical_manifest.py
                           scripts/build_qualification_subject.py
+                          scripts/rx_boundaries.py
+                          scripts/soak_ipc.py
+                          zig/src/tests.zig
+                          zig/src/tests_migrated.zig
     xrayHarnessSha256   fileset digest over the Xray Rill regression harness
                         set in --xray-dir:
                           .github/test/test_rill_*
@@ -35,7 +39,8 @@ and no hardcoded commit in this generator:
     productionTreeSha256    deterministic tree digest over VERSION, native
                             source/build inputs, bin/ forwarders, config/,
                             schemas/, systemd/ and the three prebuilt payloads.
-                            Python is test/reference-only and excluded.
+                            The retired Python implementation is absent and
+                            excluded; Python is developer/acceptance-only.
 
   xray                  delivery surface (identity recorded separately)
     installShSha256         sha256 of install.sh bytes
@@ -90,13 +95,17 @@ RILL_PRODUCTION_SURFACE = ("VERSION", "bin", "config", "schemas", "systemd", "zi
 RILL_HARNESS_FILES = (
     "tests",
     "scripts/run_all_checks.py",
-    "scripts/run_python_tests.py",
+    "scripts/run_native_tests.py",
     "scripts/run_supported_release_gates.sh",
     "scripts/verify_package_tree.py",
     "scripts/verify_package_sums.py",
     "scripts/verify_xray_integration.py",
     "scripts/build_canonical_manifest.py",
     "scripts/build_qualification_subject.py",
+    "scripts/rx_boundaries.py",
+    "scripts/soak_ipc.py",
+    "zig/src/tests.zig",
+    "zig/src/tests_migrated.zig",
 )
 
 XRAY_HARNESS_WORKFLOWS = (
