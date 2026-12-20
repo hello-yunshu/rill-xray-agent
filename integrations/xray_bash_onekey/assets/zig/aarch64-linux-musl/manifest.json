@@ -5,13 +5,13 @@
   "zigVersion": "0.17.1",
   "optimize": "ReleaseSafe",
   "linkage": "static",
-  "buildCommit": "2690256aaaddddeb0f3ce7b08bcd5de91509dff0",
-  "sourceSha256": "63c44d90a2cbee9e28e4607d4bab3bfe9ffedda8bd2b174664f7c38899a24a33",
+  "buildCommit": "193f26a431fa0a190632ecb29b470031329443f3",
+  "sourceSha256": "46993fc08b0690057fed724b232f0d04bd6dedd30724f03308449ca6acccc443",
   "files": [
     {
       "name": "rill-xray-agent",
       "bytes": 571256,
-      "sha256": "81aeefbc339567364bbb37e1758f2e1789e813a7aade743340a2846c363cc87c"
+      "sha256": "9e34eea4f11c6f466dda8b8fd9ed73f2c80ffb3b54a0ad91f20addc59d34490c"
     },
     {
       "name": "rill-xray-agent-agent",
@@ -46,7 +46,7 @@
     {
       "name": "rill-xray-agent-rillml",
       "bytes": 535288,
-      "sha256": "5b02247c1f88dee7f6fc4090931891566bae91526fb646b7503e5294ccf56849"
+      "sha256": "3c60438bcc710037e47bf7f9044ca42420f53cc62d484c89d856756d5c3f5ece"
     },
     {
       "name": "rill-xray-agent-root-policy",

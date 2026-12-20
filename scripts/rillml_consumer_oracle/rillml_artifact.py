@@ -55,7 +55,7 @@ from .errors import UnsafePathError
 # consumer to a different runtime than the version recorded in provenance.
 STABLE_INDEX_URL = (
     'https://github.com/hello-yunshu/rill-ml/releases/download/'
-    'v1.5.3/stable-index.json'
+    'v1.10.0/stable-index.json'
 )
 CANDIDATE_INDEX_URL = (
     'https://github.com/hello-yunshu/rill-ml/releases/download/'
@@ -67,7 +67,7 @@ DEFAULT_PUBLIC_KEY_HEX = (
     '791f011c415075d4c5f9f64fd93fc2e'
 )
 # Rotation overlap: old key remains trusted for historical immutable indexes
-# (including the pinned v1.5.3 release); new indexes use the 002 key. Each
+# (including the v1.5.3 release); new indexes use the 002 key. Each
 # publisherKeyId is bound to exactly one public key.
 DEFAULT_PUBLISHER_KEYS = {
     'rillml-examples-2026-001': DEFAULT_PUBLIC_KEY_HEX,

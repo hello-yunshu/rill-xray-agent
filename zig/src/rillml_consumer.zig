@@ -15,16 +15,16 @@ pub const Allocator = std.mem.Allocator;
 pub const Value = util.Value;
 pub const Ed25519 = std.crypto.sign.Ed25519;
 
-pub const STABLE_INDEX_URL = "https://github.com/hello-yunshu/rill-ml/releases/download/v1.5.3/stable-index.json";
+pub const STABLE_INDEX_URL = "https://github.com/hello-yunshu/rill-ml/releases/download/v1.10.0/stable-index.json";
 pub const DEFAULT_PUBLISHER_KEY_ID = "rillml-examples-2026-001";
 pub const DEFAULT_PUBLIC_KEY_HEX = "29fd1fc2f22bd7e405aec167ff0a0d8de791f011c415075d4c5f9f64fd93fc2e";
 // Rotation overlap (mirrors latest main's Python consumer): the old key stays
-// trusted for historical immutable indexes such as the pinned v1.5.3 release,
+// trusted for historical immutable indexes such as the v1.5.3 release,
 // while new indexes are published under the 002 key. Every publisherKeyId is
 // bound to exactly one public key; an id outside this table is never trusted.
 pub const ROTATED_PUBLISHER_KEY_ID = "rillml-examples-2026-002";
 pub const ROTATED_PUBLIC_KEY_HEX = "20ca447b4659b7f7fd8ae1eb3f74f4f6320c51b6c192857d6c54d921186eaf31";
-pub const EXPECTED_RELEASE_VERSION = "1.5.3";
+pub const EXPECTED_RELEASE_VERSION = "1.10.0";
 pub const SUPPORTED_API_VERSION: i64 = 2;
 
 pub const MAX_INDEX_BYTES: usize = 512 * 1024;
@@ -1896,7 +1896,7 @@ test "unknown publisher id fails closed before any signature work" {
     const raw =
         "{\"payload\":{\"schemaVersion\":3,\"publisherKeyId\":\"rillml-examples-2025-000\"," ++
         "\"channel\":\"stable\",\"artifacts\":[{\"kind\":\"runtime\",\"id\":\"rill-runtime\"," ++
-        "\"version\":\"1.5.3\",\"url\":\"https://example.invalid/rill-runtime\"," ++
+        "\"version\":\"1.10.0\",\"url\":\"https://example.invalid/rill-runtime\"," ++
         "\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"," ++
         "\"size\":1,\"targetOs\":\"linux\",\"targetArch\":\"x86_64\",\"targetLibc\":\"gnu\"," ++
         "\"runtimeApiVersion\":2}]},\"signature\":\"" ++
@@ -1910,7 +1910,7 @@ test "rotated publisher id requires the rotated key, not the old one" {
     const raw =
         "{\"payload\":{\"schemaVersion\":3,\"publisherKeyId\":\"rillml-examples-2026-002\"," ++
         "\"channel\":\"stable\",\"artifacts\":[{\"kind\":\"runtime\",\"id\":\"rill-runtime\"," ++
-        "\"version\":\"1.5.3\",\"url\":\"https://example.invalid/rill-runtime\"," ++
+        "\"version\":\"1.10.0\",\"url\":\"https://example.invalid/rill-runtime\"," ++
         "\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"," ++
         "\"size\":1,\"targetOs\":\"linux\",\"targetArch\":\"x86_64\",\"targetLibc\":\"gnu\"," ++
         "\"runtimeApiVersion\":2}]},\"signature\":\"" ++
