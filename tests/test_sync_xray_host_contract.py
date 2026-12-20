@@ -3,10 +3,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.sync_xray_host_contract import reviewed_install_blob
+from scripts.sync_xray_host_contract import reviewed_install_blob, valid_contract_digest
 
 
 class ReviewedInstallBlobTests(unittest.TestCase):
+    def test_contract_digest_is_strict_lowercase_hex64(self):
+        self.assertTrue(valid_contract_digest("a" * 64))
+        for bad in ("A" * 64, "a" * 63, "a" * 65, "g" * 64, "a" * 64 + ";id", None, 1):
+            self.assertFalse(valid_contract_digest(bad), bad)
+
     def test_requires_full_commit_sha(self):
         with tempfile.TemporaryDirectory() as td:
             with self.assertRaisesRegex(SystemExit, "full 40-character SHA"):

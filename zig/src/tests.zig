@@ -76,6 +76,31 @@ test "runtime executes two mutations in separate connection arenas" {
     }
 }
 
+test "health scan fails closed on unreadable or symlinked transaction roots" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+    var tmp = util.TestTmp.init("health-unreadable") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const root = std.fmt.allocPrint(alloc, "{s}/tx", .{tmp.pathBuf()}) catch return error.OutOfMemory;
+    fsutil.mkdirp(root) catch return error.SkipZigTest;
+    const root_z = alloc.dupeSentinel(u8, root, 0) catch return error.OutOfMemory;
+    const link = std.fmt.allocPrint(alloc, "{s}/tx-link", .{tmp.pathBuf()}) catch return error.OutOfMemory;
+    const link_z = alloc.dupeSentinel(u8, link, 0) catch return error.OutOfMemory;
+    if (std.os.linux.errno(std.os.linux.symlinkat(root_z, std.os.linux.AT.FDCWD, link_z)) != .SUCCESS) return error.SkipZigTest;
+    try std.testing.expectError(error.UnsafePath, lib.health.scanTransactions(alloc, link, null));
+
+    // A symlinked entry inside the transaction root must be counted unsafe,
+    // not silently skipped as "not a directory".
+    const entry_link = std.fmt.allocPrint(alloc, "{s}/linked-entry", .{root}) catch return error.OutOfMemory;
+    const entry_link_z = alloc.dupeSentinel(u8, entry_link, 0) catch return error.OutOfMemory;
+    const target_z = alloc.dupeSentinel(u8, tmp.pathBuf(), 0) catch return error.OutOfMemory;
+    if (std.os.linux.errno(std.os.linux.symlinkat(target_z, std.os.linux.AT.FDCWD, entry_link_z)) != .SUCCESS) return error.SkipZigTest;
+    const scan = try lib.health.scanTransactions(alloc, root, null);
+    try std.testing.expectEqual(@as(?i64, 1), util.getInt(scan, "total"));
+    try std.testing.expectEqual(@as(?i64, 1), util.getInt(scan, "unsafe"));
+}
+
 test "health scan owns state names after their JSON documents are freed" {
     // Regression: scanTransactions previously retained `parsed.value` strings
     // after parsed.deinit(), then inserted them into ObjectMap without copying.
@@ -164,4 +189,92 @@ test "pending registry admits bounded identities instead of silently evicting" {
         try std.testing.expectEqual(false, util.getBool(out, "ok") orelse true);
         try std.testing.expectEqualStrings("pendingCapacityExhausted", util.getStr(util.get(out, "error").?, "code").?);
     }
+}
+
+const TrackingAllocator = struct {
+    child: std.mem.Allocator,
+    live: usize = 0,
+
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self: *TrackingAllocator = @ptrCast(@alignCast(ctx));
+        const ptr = self.child.vtable.alloc(self.child.ptr, len, alignment, ret_addr) orelse return null;
+        self.live += len;
+        return ptr;
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        const self: *TrackingAllocator = @ptrCast(@alignCast(ctx));
+        if (!self.child.vtable.resize(self.child.ptr, memory, alignment, new_len, ret_addr)) return false;
+        self.live = self.live - memory.len + new_len;
+        return true;
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        const self: *TrackingAllocator = @ptrCast(@alignCast(ctx));
+        const ptr = self.child.vtable.remap(self.child.ptr, memory, alignment, new_len, ret_addr) orelse return null;
+        self.live = self.live - memory.len + new_len;
+        return ptr;
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *TrackingAllocator = @ptrCast(@alignCast(ctx));
+        self.live -= memory.len;
+        self.child.vtable.free(self.child.ptr, memory, alignment, ret_addr);
+    }
+
+    fn allocator(self: *TrackingAllocator) std.mem.Allocator {
+        return .{
+            .ptr = self,
+            .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free },
+        };
+    }
+};
+
+test "feedback payload allocations stay in the request arena" {
+    var tmp = util.TestTmp.init("feedback-arena") catch return error.SkipZigTest;
+    defer tmp.deinit();
+    const path_alloc = std.heap.page_allocator;
+    var paths_arena = std.heap.ArenaAllocator.init(path_alloc);
+    defer paths_arena.deinit();
+    const pa = paths_arena.allocator();
+    const base = tmp.pathBuf();
+    const cfg = lib.runtime_service.Config{
+        .state_root = try std.fmt.allocPrint(pa, "{s}/state", .{base}),
+        .txn_root = try std.fmt.allocPrint(pa, "{s}/txn", .{base}),
+        .allow_open = true,
+        .observation_path = try std.fmt.allocPrint(pa, "{s}/obs.json", .{base}),
+        .timeline_dir = try std.fmt.allocPrint(pa, "{s}/timeline", .{base}),
+        .topology_path = try std.fmt.allocPrint(pa, "{s}/topo.json", .{base}),
+        .release_capabilities_path = try std.fmt.allocPrint(pa, "{s}/release.json", .{base}),
+        .auto_policy_path = try std.fmt.allocPrint(pa, "{s}/state/auto-policy.json", .{base}),
+        .route_history_path = try std.fmt.allocPrint(pa, "{s}/state/route-history.jsonl", .{base}),
+        .apply_spool_dir = try std.fmt.allocPrint(pa, "{s}/spool", .{base}),
+        .root_policy_projection_path = try std.fmt.allocPrint(pa, "{s}/rp.json", .{base}),
+        .rillml_root = try std.fmt.allocPrint(pa, "{s}/rillml", .{base}),
+    };
+    var tracking = TrackingAllocator{ .child = std.heap.page_allocator };
+    const svc = try lib.runtime_service.RuntimeService.init(tracking.allocator(), cfg);
+    const baseline = tracking.live;
+    var blob_buf: [16384]u8 = undefined;
+    @memset(&blob_buf, 'x');
+    const blob: []const u8 = &blob_buf;
+    var i: usize = 0;
+    while (i < 20) : (i += 1) {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const did = try std.fmt.allocPrint(a, "feedback-arena-{d}", .{i});
+        const frames = [_][]const u8{
+            try std.fmt.allocPrint(a, "{{\"schemaVersion\":3,\"requestId\":\"r\",\"method\":\"register\",\"body\":{{\"decisionId\":\"{s}\",\"capability\":\"route\",\"modelGeneration\":1,\"createdAtEpochSeconds\":1700000000}}}}", .{did}),
+            try std.fmt.allocPrint(a, "{{\"schemaVersion\":3,\"requestId\":\"r\",\"method\":\"rootResult\",\"body\":{{\"decisionId\":\"{s}\",\"result\":{{\"status\":\"applied\"}}}}}}", .{did}),
+            try std.fmt.allocPrint(a, "{{\"schemaVersion\":3,\"requestId\":\"r\",\"method\":\"feedback\",\"body\":{{\"decisionId\":\"{s}\",\"terminalPayload\":{{\"blob\":\"{s}\"}}}}}}", .{ did, blob }),
+        };
+        for (frames) |frame| {
+            const env = try util.parse(a, frame);
+            const out = try svc.handle(&arena, env.value, 1000);
+            try std.testing.expect(util.getBool(out, "ok") orelse false);
+        }
+    }
+    const growth = tracking.live - baseline;
+    try std.testing.expect(growth < 64 * 1024);
 }

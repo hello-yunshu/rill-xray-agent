@@ -66,12 +66,19 @@ def main() -> int:
         validator.stage(str(root), triple, None, args.commit, expected_source)
 
     with tarfile.open(bundle, mode="r:gz") as tar:
-        names = {member.name for member in tar.getmembers() if member.isfile()}
-    for triple in canonical.NATIVE_TRIPLES:
-        for rel, _mode in canonical.native_members(triple):
-            wanted = f"{canonical.NATIVE_BUNDLE_PREFIX}/{triple}/{rel}"
-            if wanted not in names:
-                raise SystemExit(f"bundle is missing {wanted}")
+        members = {member.name: member for member in tar.getmembers() if member.isfile()}
+        for triple in canonical.NATIVE_TRIPLES:
+            for rel, _mode in canonical.native_members(triple):
+                wanted = f"{canonical.NATIVE_BUNDLE_PREFIX}/{triple}/{rel}"
+                member = members.get(wanted)
+                if member is None:
+                    raise SystemExit(f"bundle is missing {wanted}")
+                # Names alone are not enough: the bundle must carry the exact
+                # bytes rebuilt from this checkout, not an older/different ELF.
+                actual = tar.extractfile(member).read()
+                expected = (assets / triple / rel).read_bytes()
+                if actual != expected:
+                    raise SystemExit(f"bundle member differs from rebuilt asset: {wanted}")
     digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
     if args.sha_file:
         Path(args.sha_file).write_text(digest + "\n", encoding="utf-8")

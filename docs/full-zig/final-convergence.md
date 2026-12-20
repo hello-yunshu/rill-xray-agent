@@ -1,5 +1,9 @@
 # Rill Xray Agent final convergence ledger
 
+> **Superseded identity note:** the digests in this ledger describe the
+> 2026-12-16 convergence point. The current 1.0.0 release identity is in
+> `docs/RELEASE_GATES.md` and `integrations/xray_bash_onekey/CANONICAL_MANIFEST.json`.
+
 Task: `Rill-Xray-Agent-Final-Convergence-Goal.md` (2026-12-16). Two repositories:
 `hello-yunshu/rill-xray-agent` (Agent) and `hello-yunshu/Xray_bash_onekey`
 (Xray). No release, tag, version bump, historical Release edit or RillML/OpenWrt

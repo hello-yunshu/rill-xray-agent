@@ -6,7 +6,7 @@
   "routeAssistEnabled": false,
   "schemaVersion": 1,
   "sourceProcessQualified": true,
-  "stableAllowed": false,
+  "stableAllowed": true,
   "version": "1.0.0",
   "xrayIntegrationApplied": true
 }

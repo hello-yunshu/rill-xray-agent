@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Sync Rill source (config + Python payload) into the Xray integration
-payload, rebuild the bundle, and pin the bootstrap SHA. Reproducible output:
-fixed mtime, sorted entries. config/default.json mirrors byte-identically
-into rill_payload/config/default.json; stale payload config entries fail.
-Integration systemd units are intentionally NOT mirrored from standalone."""
+"""Sync Rill source (config + provenance) into the Xray integration payload,
+remove retired Python/launcher artifacts, and rebuild the deterministic bundle.
+Reproducible output: fixed mtime, sorted entries. config/default.json mirrors
+byte-identically into rill_payload/config/default.json; stale payload config
+entries fail."""
 import hashlib
 import shutil
 import sys
@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_CONFIG = ROOT / 'config' / 'default.json'
 SOURCE_PROVENANCE = ROOT / 'PROVENANCE' / 'upstream.json'
-SOURCE_PY = ROOT / 'python' / 'rill_xray_agent'
 REPO_FILES = ROOT / 'integrations' / 'xray_bash_onekey' / 'repository_files'
 PAYLOAD_CONFIG_DIR = REPO_FILES / 'rill_payload' / 'config'
 PAYLOAD_CONFIG = PAYLOAD_CONFIG_DIR / 'default.json'

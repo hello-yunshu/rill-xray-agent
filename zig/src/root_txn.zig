@@ -236,18 +236,7 @@ fn cloneValue(alloc: Allocator, v: util.Value) !util.Value {
 /// Best-effort runtime DAC projection, matching the Python helper.  chown is
 /// only attempted by root and group lookup failure is intentionally non-fatal;
 /// the explicit chmod is never silently ignored for transaction artifacts.
-fn ensureRuntimeReadable(path: []const u8, mode: u32) Error!void {
-    const z = pathZ(path) catch return Error.Io;
-    const rc = linux.openat(linux.AT.FDCWD, z, .{
-        .ACCMODE = .RDONLY,
-        .NOFOLLOW = true,
-        .CLOEXEC = true,
-    }, 0);
-    const fd: i32 = switch (linux.errno(rc)) {
-        .SUCCESS => @intCast(rc),
-        else => return Error.Io,
-    };
-    defer _ = linux.close(fd);
+fn ensureRuntimeReadableFd(fd: linux.fd_t, mode: u32) Error!void {
     switch (linux.errno(linux.fchmod(fd, mode))) {
         .SUCCESS => {},
         else => return Error.Io,
@@ -261,6 +250,21 @@ fn ensureRuntimeReadable(path: []const u8, mode: u32) Error!void {
         .SUCCESS => return,
         else => return Error.Io,
     }
+}
+
+fn ensureRuntimeReadable(path: []const u8, mode: u32) Error!void {
+    const z = pathZ(path) catch return Error.Io;
+    const rc = linux.openat(linux.AT.FDCWD, z, .{
+        .ACCMODE = .RDONLY,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0);
+    const fd: i32 = switch (linux.errno(rc)) {
+        .SUCCESS => @intCast(rc),
+        else => return Error.Io,
+    };
+    defer _ = linux.close(fd);
+    try ensureRuntimeReadableFd(fd, mode);
 }
 
 /// Resolve the local group through /etc/group without libc/NSS.  This is
@@ -301,6 +305,109 @@ fn assertDirectoryIfExists(path: []const u8) Error!void {
     const st = fs.statTry(path) catch return Error.UnsafePath;
     if (st) |info| {
         if (!linux.S.ISDIR(info.mode) or linux.S.ISLNK(info.mode)) return Error.UnsafePath;
+    }
+}
+
+/// Write `route-delivery.json` beneath the delivery directory using directory
+/// file descriptors opened O_NOFOLLOW. The state tree is owned by the
+/// unprivileged Runtime, so a pathname check followed by a pathname write is a
+/// TOCTOU: swapping `delivery` for a symlink between the two could redirect a
+/// root write into a root-only directory. Every lookup and rename below is
+/// relative to the already-opened descriptor; a swap can only make the open
+/// fail closed, never redirect the write.
+fn writeDeliveryAtomic(self: *Transaction, v: util.Value) Error!void {
+    const delivery_path = self.cfg.delivery;
+    if (delivery_path.len == 0 or delivery_path[0] != '/') return Error.UnsafePath;
+    try assertSafeParent(delivery_path);
+    const parent_path = std.fs.path.dirname(delivery_path) orelse return Error.UnsafePath;
+    const base = std.fs.path.basename(delivery_path);
+    if (base.len == 0 or util.eql(base, ".") or util.eql(base, "..")) return Error.UnsafePath;
+    fs.mkdirp(parent_path) catch return Error.Io;
+    const parent = fs.openDirNoFollow(parent_path) catch return Error.UnsafePath;
+    defer parent.close();
+
+    var base_buf: [max_path]u8 = undefined;
+    if (base.len + 1 > base_buf.len) return Error.UnsafePath;
+    @memcpy(base_buf[0..base.len], base);
+    base_buf[base.len] = 0;
+    const base_z: [*:0]const u8 = @ptrCast(&base_buf);
+    const mk = linux.mkdirat(parent.fd, base_z, 0o750);
+    switch (linux.errno(mk)) {
+        .SUCCESS, .EXIST => {},
+        else => return Error.Io,
+    }
+    const dir_rc = linux.openat(parent.fd, base_z, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, 0);
+    const dir_fd: linux.fd_t = switch (linux.errno(dir_rc)) {
+        .SUCCESS => @intCast(dir_rc),
+        else => return Error.UnsafePath,
+    };
+    defer _ = linux.close(dir_fd);
+    // The Runtime only reads delivery. Tighten the directory to root-owned
+    // group-readable on every write so the service user cannot replace it.
+    _ = linux.fchmod(dir_fd, 0o750);
+    if (linux.geteuid() == 0) {
+        if (runtimeGid()) |gid| _ = linux.fchown(dir_fd, 0, gid);
+    }
+
+    const scratch = util.scratch();
+    const body = util.canonicalAlloc(scratch, v) catch return Error.OutOfMemory;
+    defer scratch.free(body);
+    const data = std.fmt.allocPrint(scratch, "{s}\n", .{body}) catch return Error.OutOfMemory;
+    defer scratch.free(data);
+
+    var rand: [12]u8 = undefined;
+    util.randomBytes(&rand);
+    const token = std.fmt.bytesToHex(rand, .lower);
+    const tmp_name = std.fmt.allocPrint(self.alloc, ".route-delivery.json.tmp.{s}", .{token}) catch return Error.OutOfMemory;
+    defer self.alloc.free(tmp_name);
+    if (tmp_name.len + 1 > base_buf.len) return Error.UnsafePath;
+    var tmp_buf: [max_path]u8 = undefined;
+    @memcpy(tmp_buf[0..tmp_name.len], tmp_name);
+    tmp_buf[tmp_name.len] = 0;
+    const tmp_z: [*:0]const u8 = @ptrCast(&tmp_buf);
+
+    const open_rc = linux.openat(dir_fd, tmp_z, .{
+        .ACCMODE = .WRONLY,
+        .CREAT = true,
+        .EXCL = true,
+        .NOFOLLOW = true,
+        .CLOEXEC = true,
+    }, ARTIFACT_MODE);
+    const fd: linux.fd_t = switch (linux.errno(open_rc)) {
+        .SUCCESS => @intCast(open_rc),
+        else => return Error.Io,
+    };
+    var closed = false;
+    errdefer if (!closed) {
+        _ = linux.close(fd);
+        _ = linux.unlinkat(dir_fd, tmp_z, 0);
+    };
+    var file = fs.Fd{ .fd = fd };
+    file.writeAll(data) catch return Error.Io;
+    try ensureRuntimeReadableFd(fd, ARTIFACT_MODE);
+    file.close();
+    closed = true;
+
+    var final_buf: [max_path]u8 = undefined;
+    const final_name = "route-delivery.json";
+    @memcpy(final_buf[0..final_name.len], final_name);
+    final_buf[final_name.len] = 0;
+    const final_z: [*:0]const u8 = @ptrCast(&final_buf);
+    switch (linux.errno(linux.renameat(dir_fd, tmp_z, dir_fd, final_z))) {
+        .SUCCESS => {},
+        else => {
+            _ = linux.unlinkat(dir_fd, tmp_z, 0);
+            return Error.Io;
+        },
+    }
+    switch (linux.errno(linux.fsync(dir_fd))) {
+        .SUCCESS => {},
+        else => return Error.Io,
     }
 }
 
@@ -653,6 +760,13 @@ pub const Transaction = struct {
 
     fn materializeArtifacts(self: *Transaction, w: []const u8, b: util.Value) Error!void {
         const next = intField(b, "nextConfigurationGeneration") orelse return Error.InvalidBundle;
+        if (next < 0) return Error.InvalidBundle;
+        // A durable bundle may only move the root generation forward by one
+        // (commit) or leave it unchanged (rollback). Refuse to rewind a newer
+        // host generation or jump over an unrelated transaction.
+        const current = self.generation() catch return Error.GenerationInvalid;
+        if (current != next and !(current < std.math.maxInt(i64) and current + 1 == next))
+            return Error.GenerationMismatch;
         try self.writeGeneration(next);
         const result = util.get(b, "result") orelse return Error.InvalidBundle;
         const receipt = util.get(b, "receipt") orelse return Error.InvalidBundle;
@@ -668,14 +782,28 @@ pub const Transaction = struct {
         try writeJsonAtomic(cp, receipt, ARTIFACT_MODE);
         try fault("RECEIPT");
 
-        // Do not chmod/chown the delivery directory itself: in the Python
-        // layout it can already belong to the unprivileged Runtime state tree.
-        assertDirectoryIfExists(self.cfg.delivery) catch return Error.UnsafePath;
-        fs.mkdirp(self.cfg.delivery) catch return Error.Io;
+        try writeDeliveryAtomic(self, delivery);
+        try fault("DELIVERY");
+    }
+
+    /// A bundle materialized at the generation it already produced must still
+    /// be the current delivery. Otherwise it is historical (for example a
+    /// rollback at the same generation was followed by a newer rollback) and
+    /// replaying it would overwrite newer delivery state.
+    fn ensureCurrentDeliveryMatches(self: *Transaction, b: util.Value) Error!void {
+        const delivery = util.get(b, "delivery") orelse return Error.InvalidBundle;
+        const req = util.get(delivery, "request") orelse return Error.InvalidBundle;
+        const want = util.digestHex(self.alloc, req) catch return Error.OutOfMemory;
         const dp = try joinAlloc(self.alloc, self.cfg.delivery, "route-delivery.json");
         defer self.alloc.free(dp);
-        try writeJsonAtomic(dp, delivery, ARTIFACT_MODE);
-        try fault("DELIVERY");
+        const st = fs.statTry(dp) catch return Error.UnsafePath;
+        if (st == null) return;
+        if (!linux.S.ISREG(st.?.mode) or linux.S.ISLNK(st.?.mode)) return Error.UnsafePath;
+        var parsed = fs.readJson(self.alloc, dp) catch return Error.InvalidBundle;
+        defer parsed.deinit();
+        const cur = util.get(parsed.value, "request") orelse return Error.InvalidBundle;
+        const got = util.digestHex(self.alloc, cur) catch return Error.OutOfMemory;
+        if (!util.eql(&want, &got)) return Error.GenerationMismatch;
     }
 
     /// Materialize a validated durable bundle and write terminal state last.
@@ -683,11 +811,22 @@ pub const Transaction = struct {
         var parsed = try self.readValidBundle(w);
         errdefer parsed.deinit();
         const b = parsed.value;
+        const next = intField(b, "nextConfigurationGeneration") orelse return Error.InvalidBundle;
+        const terminal = stringField(b, "terminalState") orelse return Error.InvalidBundle;
+        const current = self.generation() catch return Error.GenerationInvalid;
+        // Only a bundle whose terminal state is already durable is a replay of
+        // a completed transaction. An interrupted commit/rollback (state still
+        // applied/verified/rollback-intent) must be allowed to finish even when
+        // the generation was already advanced and the old delivery is still in
+        // place; otherwise recovery wedges on ensureCurrentDeliveryMatches.
+        const prior_state = self.readStateName(w) catch null;
+        defer if (prior_state) |s| self.alloc.free(s);
+        const complete_replay = if (prior_state) |s| util.eql(s, terminal) else false;
+        if (current == next and complete_replay) try self.ensureCurrentDeliveryMatches(b);
         try self.materializeArtifacts(w, b);
         const commit_sha = stringField(b, "commitSha256") orelse return Error.InvalidBundle;
         var extra = util.objAlloc(self.alloc);
         try self.put(&extra, "commitSha256", commit_sha);
-        const terminal = stringField(b, "terminalState") orelse return Error.InvalidBundle;
         try self.state(w, terminal, extra);
         try fault("TERMINAL");
         return .{
@@ -728,24 +867,51 @@ pub const Transaction = struct {
         defer self.alloc.free(w);
         const bundle_path = try self.artifactPath(w, "commit-bundle.json");
         defer self.alloc.free(bundle_path);
+        const state_path = try self.artifactPath(w, "state.json");
+        defer self.alloc.free(state_path);
         // A durable outcome is already authoritative: replay/materialization
-        // must not depend on process-local mutation callbacks.
-        if (fs.exists(bundle_path)) return self.materialize(w);
+        // must not depend on process-local mutation callbacks. It is only
+        // authoritative for the SAME request and a generation that has not
+        // moved past this bundle: replaying an old recommendationId must not
+        // rewind the root generation or republish stale delivery.
+        if (fs.exists(bundle_path)) {
+            var valid = self.readValidBundle(w) catch return Error.InvalidBundle;
+            defer valid.deinit();
+            const b = valid.value;
+            const delivery = util.get(b, "delivery") orelse return Error.InvalidBundle;
+            const bundle_request = util.get(delivery, "request") orelse return Error.InvalidBundle;
+            const want = util.digestHex(self.alloc, request) catch return Error.OutOfMemory;
+            const got = util.digestHex(self.alloc, bundle_request) catch return Error.OutOfMemory;
+            if (!util.eql(&want, &got)) return Error.InvalidRequest;
+            const next = intField(b, "nextConfigurationGeneration") orelse return Error.InvalidBundle;
+            const current = self.generation() catch return Error.GenerationInvalid;
+            if (current > next) return Error.GenerationMismatch;
+            if (current < next and current != request_gen) return Error.GenerationMismatch;
+            return self.materialize(w);
+        }
         if (callbacks.apply == null or callbacks.verify == null)
             return Error.CallbacksRequired;
 
         assertDirectoryIfExists(self.cfg.root) catch return Error.UnsafePath;
         fs.mkdirp(self.cfg.root) catch return Error.Io;
+        var started = fs.exists(state_path);
+        // Failures before the first durable state write (generation mismatch,
+        // unsafe path, backup I/O) never mutated the host. Leaving an empty
+        // work directory behind would make scanRecoveryState report an unsafe
+        // transaction forever and wedge every later apply.
+        errdefer if (!started and !fs.exists(state_path)) {
+            _ = fs.removeTree(w) catch {};
+        };
         try mkdirMode(w, WORKDIR_MODE);
         const old = self.generation() catch {
+            started = true;
             self.state(w, "rollback-intent", null) catch {};
             return self.markUnverified(w);
         };
         if (old > std.math.maxInt(i64) - 1) return Error.GenerationInvalid;
         if (old != request_gen) {
-            // A generation conflict before any mutation leaves only request /
-            // metadata / backup; do not destroy evidence or roll back a host
-            // file for a transaction that never started.
+            // A generation conflict before any mutation leaves only an empty
+            // work directory; remove it so recovery does not stay wedged.
             return Error.GenerationMismatch;
         }
 
@@ -790,6 +956,7 @@ pub const Transaction = struct {
         defer self.alloc.free(rp);
         try writeJsonAtomic(rp, request, PRIVATE_MODE);
         try self.state(w, "prepared", null);
+        started = true;
         try fault("PREPARED");
 
         if (candidate_bytes) |bytes| {
@@ -1165,8 +1332,10 @@ pub const Transaction = struct {
             if (util.startsWith(name, ".upgrade-")) continue;
             const w = joinAlloc(self.alloc, self.cfg.root, name) catch return Error.OutOfMemory;
             defer self.alloc.free(w);
-            const st = fs.statTry(w) catch continue;
-            if (st == null or !linux.S.ISDIR(st.?.mode) or linux.S.ISLNK(st.?.mode)) continue;
+            const st = fs.statTry(w) catch return Error.Io;
+            if (st == null) continue;
+            if (linux.S.ISLNK(st.?.mode)) return Error.UnsafePath;
+            if (!linux.S.ISDIR(st.?.mode)) continue;
 
             const state_name = self.readStateName(w) catch null;
             const bp = joinAlloc(self.alloc, w, "commit-bundle.json") catch return Error.OutOfMemory;
@@ -1650,6 +1819,12 @@ test "root txn generation mismatch and invalid ids never mutate managed bytes" {
     try std.testing.expectError(Error.GenerationMismatch, tx.apply(req.value, host.managed, null, host.callbacks()));
     try host.assertFile(host.managed, "old");
     try host.assertFile(host.generation, "1\n");
+    const w = try host.work("d-generation");
+    defer a.free(w);
+    try std.testing.expect(!fs.exists(w));
+    var scan = try tx.scanRecoveryState();
+    defer scan.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), scan.entries.len);
 
     const bad = try testRequest(a, "../escape");
     try std.testing.expectError(Error.InvalidDecisionId, tx.apply(bad.value, host.managed, null, host.callbacks()));
@@ -1733,6 +1908,47 @@ test "root txn recovery does not republish older complete generations" {
     try std.testing.expectEqualStrings("d-new", util.getStr(request, "recommendationId").?);
 }
 
+test "root txn replay cannot rewind generation or republish stale delivery" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    var tx = host.txn();
+
+    const req1 = try testRequest(a, "d-old-replay");
+    var out1 = try tx.apply(req1.value, host.managed, null, host.callbacks());
+    out1.deinit();
+    try host.assertFile(host.generation, "2\n");
+
+    const req2 = try testRequest(a, "d-new-replay");
+    req2.value.object.getPtr("configurationGeneration").?.* = .{ .integer = 2 };
+    var out2 = try tx.apply(req2.value, host.managed, null, host.callbacks());
+    out2.deinit();
+    try host.assertFile(host.generation, "3\n");
+
+    // Replaying the older recommendation must not move generation 3 back to 2
+    // or overwrite the newer delivery with the old one.
+    try std.testing.expectError(Error.GenerationMismatch, tx.apply(req1.value, host.managed, null, host.callbacks()));
+    try host.assertFile(host.generation, "3\n");
+    const dp = try std.fmt.allocPrint(a, "{s}/route-delivery.json", .{host.delivery});
+    defer a.free(dp);
+    var parsed = try fs.readJson(a, dp);
+    defer parsed.deinit();
+    const delivery_request = util.get(parsed.value, "request").?;
+    try std.testing.expectEqualStrings("d-new-replay", util.getStr(delivery_request, "recommendationId").?);
+
+    // A rollback at the same generation must also not be replaced by replaying
+    // the earlier committed bundle whose next generation equals the current one.
+    host.verify_ok = false;
+    const req3 = try testRequest(a, "d-rollback-replay");
+    req3.value.object.getPtr("configurationGeneration").?.* = .{ .integer = 3 };
+    var out3 = try tx.apply(req3.value, host.managed, null, host.callbacks());
+    out3.deinit();
+    try std.testing.expectError(Error.GenerationMismatch, tx.apply(req2.value, host.managed, null, host.callbacks()));
+    try host.assertFile(host.generation, "3\n");
+}
+
 fn runFaultMatrixPoint(point: []const u8, rollback_case: bool) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -1808,4 +2024,93 @@ test "auto outcome id only applies to auto requests" {
     try std.testing.expectEqualStrings(&expected, &id);
     const manual = try util.parse(a, "{\"applyType\":\"manual\"}");
     try std.testing.expectEqual(@as(?[64]u8, null), try autoOutcomeIdFor(a, manual.value));
+}
+
+test "root txn recovery scan rejects symlinked entries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    try fs.mkdirp(host.root);
+    const link = try std.fmt.allocPrint(a, "{s}/symlink-entry", .{host.root});
+    defer a.free(link);
+    const target = try a.dupeSentinel(u8, host.base, 0);
+    const link_z = try a.dupeSentinel(u8, link, 0);
+    if (std.os.linux.errno(std.os.linux.symlinkat(target, std.os.linux.AT.FDCWD, link_z)) != .SUCCESS)
+        return error.SkipZigTest;
+    var tx = host.txn();
+    try std.testing.expectError(Error.UnsafePath, tx.scanRecoveryState());
+}
+
+test "root txn recovers interrupted commit and rollback with prior delivery" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const host = try TestHost.init(a);
+    defer host.deinit();
+    var tx = host.txn();
+    const dp = try std.fmt.allocPrint(a, "{s}/route-delivery.json", .{host.delivery});
+    defer a.free(dp);
+
+    const req_a = try testRequest(a, "d-prior-delivery");
+    var out_a = try tx.apply(req_a.value, host.managed, null, host.callbacks());
+    out_a.deinit();
+    try host.assertFile(host.generation, "2\n");
+    const delivery_a = try host.read(dp);
+    defer a.free(delivery_a);
+
+    const req_b = try testRequest(a, "d-interrupted-commit");
+    req_b.value.object.getPtr("configurationGeneration").?.* = .{ .integer = 2 };
+    var out_b = try tx.apply(req_b.value, host.managed, null, host.callbacks());
+    out_b.deinit();
+    try host.assertFile(host.generation, "3\n");
+    const delivery_b = try host.read(dp);
+    defer a.free(delivery_b);
+
+    // Simulate a crash after generation advanced but before delivery/terminal
+    // state for B were written: old delivery A and non-terminal state remain.
+    try fs.writeAtomic(dp, delivery_a, 0o640);
+    const wb = try host.work("d-interrupted-commit");
+    defer a.free(wb);
+    const spb = try std.fmt.allocPrint(a, "{s}/state.json", .{wb});
+    defer a.free(spb);
+    try fs.writeAtomic(spb, "{\"schemaVersion\":1,\"state\":\"verified\"}\n", 0o640);
+
+    const recovered = try tx.recoverAll();
+    defer {
+        for (recovered) |n| a.free(n);
+        a.free(recovered);
+    }
+    try host.assertFile(dp, delivery_b);
+    try host.assertFile(host.generation, "3\n");
+    const st_b = try host.stateName("d-interrupted-commit");
+    defer a.free(st_b);
+    try std.testing.expectEqualStrings("committed", st_b);
+
+    host.verify_ok = false;
+    const req_c = try testRequest(a, "d-interrupted-rollback");
+    req_c.value.object.getPtr("configurationGeneration").?.* = .{ .integer = 3 };
+    var out_c = try tx.apply(req_c.value, host.managed, null, host.callbacks());
+    out_c.deinit();
+    try host.assertFile(host.generation, "3\n");
+    const delivery_c = try host.read(dp);
+    defer a.free(delivery_c);
+    // Crash after rollback bundle was written but before its delivery/state.
+    try fs.writeAtomic(dp, delivery_b, 0o640);
+    const wc = try host.work("d-interrupted-rollback");
+    defer a.free(wc);
+    const spc = try std.fmt.allocPrint(a, "{s}/state.json", .{wc});
+    defer a.free(spc);
+    try fs.writeAtomic(spc, "{\"schemaVersion\":1,\"state\":\"applied\"}\n", 0o640);
+    const recovered2 = try tx.recoverAll();
+    defer {
+        for (recovered2) |n| a.free(n);
+        a.free(recovered2);
+    }
+    try host.assertFile(dp, delivery_c);
+    try host.assertFile(host.generation, "3\n");
+    const st_c = try host.stateName("d-interrupted-rollback");
+    defer a.free(st_c);
+    try std.testing.expectEqualStrings("rolledBack", st_c);
 }
