@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "target": "arm-linux-musleabihf",
+  "cpu": "cortex_a7",
+  "zigVersion": "0.17.1",
+  "optimize": "ReleaseSafe",
+  "linkage": "static",
+  "buildCommit": "193f26a431fa0a190632ecb29b470031329443f3",
+  "sourceSha256": "46993fc08b0690057fed724b232f0d04bd6dedd30724f03308449ca6acccc443",
+  "files": [
+    {
+      "name": "rill-xray-agent",
+      "bytes": 699624,
+      "sha256": "ca91d6ace3a9515aa91f4930e211ae66ec7a21ed05e531de3e7f372174f12407"
+    },
+    {
+      "name": "rill-xray-agent-agent",
+      "bytes": 446376,
+      "sha256": "97c22af5f9c8ec69d7c82c9617e980bf943fd0f95da50c96ed633a20e02e5e0e"
+    },
+    {
+      "name": "rill-xray-agent-apply",
+      "bytes": 710416,
+      "sha256": "01b3729579db6fad5048cfc751c6972010667bc1acf1a23ae452bcdb747be56b"
+    },
+    {
+      "name": "rill-xray-agent-auto-evaluate",
+      "bytes": 406712,
+      "sha256": "ed050dcd387e94a371a9fcd12ed8ee9ef59f56e61740df9875c9c041e0b873a3"
+    },
+    {
+      "name": "rill-xray-agent-install",
+      "bytes": 471544,
+      "sha256": "53f51f00e6fa0c3971dc2e5d032ef794c62df6d58e11a40cc8a09b48cf0c3cb9"
+    },
+    {
+      "name": "rill-xray-agent-manage",
+      "bytes": 599672,
+      "sha256": "d16aeed59a2770066a427ddd785708e10fa30f35d00850208391c851f8949a3b"
+    },
+    {
+      "name": "rill-xray-agent-observer",
+      "bytes": 585976,
+      "sha256": "303611e2ea657bea041808c3f0413947254999a969f7b2aa1b536e63d35b7509"
+    },
+    {
+      "name": "rill-xray-agent-rillml",
+      "bytes": 665960,
+      "sha256": "4da504a28668493b09a10441eebcb99887c8041da5bac293c2ea0336ef767083"
+    },
+    {
+      "name": "rill-xray-agent-root-policy",
+      "bytes": 535496,
+      "sha256": "392783204641972032e6d0ac2ab59f78ee0176e985f38e2739bf222032b15d38"
+    },
+    {
+      "name": "rill-xray-agent-runtime",
+      "bytes": 933944,
+      "sha256": "67652e0f3e93a4bed43269d0958d4a7536f2811d49c994eac5259c17dcd3050b"
+    }
+  ]
+}
